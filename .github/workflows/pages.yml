@@ -22,10 +22,11 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Stage Kinkakuji.html only
+      # The split build shows the coarse model first and streams the full one.
+      - name: Stage site
         run: |
           mkdir _site
-          cp Kinkakuji.html _site/index.html
+          cp -r index.html app.js style.css assets Kinkakuji.html THIRD_PARTY_NOTICES.txt _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -7,18 +7,14 @@ if not SOURCE.exists():SOURCE=BASE.parent/'eaves_refined'/'Kinkakuji_eaves_refin
 (BASE/'source').mkdir(exist_ok=True)
 if SOURCE.resolve()!=(BASE/'source'/SOURCE.name).resolve():shutil.copy2(SOURCE,BASE/'source'/SOURCE.name)
 report=json.loads((BASE/'review/final_report.json').read_text())
-assert report['offline_standalone_opened']
-assert not report['external_requests'] and not report['page_errors']
-assert report['orbit_and_reset'] and report['png_export']
-assert not report['path_tracing']['error']
-assert report['path_tracing']['state']['samples']>=1
-assert report['pixel_stats']['bad']==0 and report['pixel_stats']['max']>.1
+assert report['checks'] and all(report['checks'].values()),report['checks']
+assert not report['external_requests'] and not report['errors']
 files=[BASE/n for n in ['Kinkakuji.html','index.html','app.js','style.css','serve.py','README_ja.md','package.json','package-lock.json','THIRD_PARTY_NOTICES.txt']]
-files += [BASE/'assets'/n for n in ['kinkakuji.glb','scene.json','sky.hdr']]
-files += [BASE/'review'/n for n in ['offline-front.png','offline-high.png','final_report.json']]
+files += [BASE/'assets'/n for n in ['kinkakuji.glb','kinkakuji-lod.glb','denoise.tza','scene.json','sky.hdr']]
+files += sorted(p for p in (BASE/'review').iterdir() if p.suffix in ['.png','.json'])
 files += [BASE/'source'/SOURCE.name]
 files += list((BASE/'src').glob('*.js'))
-files += [p for p in (BASE/'tools').iterdir() if p.suffix in ['.py','.mjs']]
+files += [p for p in (BASE/'tools').iterdir() if p.suffix in ['.py','.mjs','.txt']]
 for p in files:assert p.is_file() and p.stat().st_size>0,p
 out=BASE/'Kinkakuji_WebGL_complete.zip'
 with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:

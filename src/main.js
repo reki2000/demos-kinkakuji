@@ -1,328 +1,303 @@
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import * as THREE from 'three/webgpu';
+import { fog } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Water } from 'three/addons/objects/Water.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { WebGLPathTracer } from 'three-gpu-pathtracer';
-import { OfflineBVHWorker } from './bvh-worker-client.js';
-import { createGarden, gardenCamera } from './garden.js';
+import { LAYER_FULL, LAYER_FX, LAYER_LOD, U, WEATHER, setWeather, stepWeather, updateWorld, world } from './state.js';
+import { createSky, createSkyCapture, fogAmount, fogColor } from './sky.js';
+import { createGarden, gardenCamera, ISLANDS } from './garden.js';
+import { createLeaves } from './vegetation.js';
+import { createWater } from './water.js';
+import { createProbe } from './probe.js';
+import { createInterior, loadPavilion } from './pavilion.js';
+import { addGoldLeaf, createParticles } from './particles.js';
+import { Pipeline, grade } from './pipeline.js';
+import { ReflectionTracer, StillTracer } from './trace.js';
+import { Film } from './film.js';
+import { Sound } from './audio.js';
 
-const $ = id => document.getElementById(id);
-const mobile = window.matchMedia('(pointer: coarse)').matches;
-const params = new URLSearchParams(location.search);
-const lightDefault = mobile || params.get('render') === 'light';
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(24, innerWidth / innerHeight, .05, 500);
-let renderer, composer, ao, controls, config, model, sun, water, traceWater;
-let pathTracer, worker, traceScene, traceBuild = null, traceDirty = true;
-let currentPreset, ready = false, mode = 'realtime', lastMotion = performance.now();
-let frames = 0, fps = 0, lastFPS = performance.now(), contextLost = false;
-let needsRender = true, sceneRevision = 0;
-let capturePending = false;
-const landscapeGroups = { garden: [], rearGarden: [] };
-const textures = new Map();
-let saveURL = null;
-let seed = 5786;
-const rand = () => { seed = (1664525 * seed + 1013904223) >>> 0; return seed / 4294967296; };
+const $ = id => document.getElementById(id), params = new URLSearchParams(location.search);
+if (params.has('clean')) document.documentElement.classList.add('clean');
+const mobile = matchMedia('(pointer: coarse)').matches, frozen = params.has('frames');
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, innerWidth / innerHeight, .08, 700), sound = new Sound();
+let renderer, controls, pipeline, sun, probe, leaves, particles, lightParticles, water, garden, pavilion, lod, interior, reflections, stills, film, presets, weights;
+let mode = 'realtime', preset, ready = false, frame = 0, last = 0, probeKey = '', probeAt = 0, shadowKey = '', movedAt = 0, building = null, explodeTo = 0, lightTo = 0;
+let framing = 24, worldKey = '', changedAt = 0, updateLamp = () => {};
+let scale = 1, slow = 0, fps = 0, traceError = null, capture = false, saveURL = null;
 
 function fail(error) {
-  console.error(error);
-  $('loading').classList.add('done');
-  $('error').hidden = false;
+  console.error(error?.stack ?? error); window.__kinkakujiError = String(error);
+  $('loading').classList.add('done'); $('error').hidden = false;
   $('error').textContent = location.protocol === 'file:' && !$('asset-model')
     ? 'ダブルクリックで開く場合は Kinkakuji.html を使用してください。分割版は serve.py で起動して表示できます。'
-    : '3D表示を開始できませんでした。WebGL 2を有効にしたブラウザーで再読み込みしてください。';
+    : '3D表示を開始できませんでした。WebGPUまたはWebGL 2を有効にしたブラウザーで再読み込みしてください。';
   $('render-status').textContent = '描画を開始できません';
-  window.__kinkakujiError = String(error);
 }
 
-function progress(text, percent) {
-  $('loading-text').textContent = text;
-  $('loading-bar').style.width = `${percent}%`;
-}
-
-function unbase64(element) {
-  const binary = atob(element.textContent.trim());
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes.buffer;
-}
+function progress(text, percent) { $('loading-text').textContent = text; $('loading-bar').style.width = `${percent}%`; return new Promise(resolve => setTimeout(resolve)); }
 
 async function asset(name, embeddedId) {
   const embedded = $(embeddedId);
-  if (embedded) return embeddedId === 'asset-config' ? JSON.parse(embedded.textContent) : unbase64(embedded);
+  if (embedded) {
+    if (embeddedId === 'asset-config') return JSON.parse(embedded.textContent);
+    const binary = atob(embedded.textContent.trim()), bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    embedded.remove(); return bytes.buffer;
+  }
   const response = await fetch(`assets/${name}`);
   if (!response.ok) throw new Error(`Asset ${name}: HTTP ${response.status}`);
   return name.endsWith('.json') ? response.json() : response.arrayBuffer();
 }
 
-function canvasTexture(draw, size = 512, color = true) {
-  const canvas = document.createElement('canvas'); canvas.width = canvas.height = size;
-  draw(canvas.getContext('2d'), size);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  texture.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  return texture;
-}
-
-function surfaceTexture(kind) {
-  if (textures.has(kind)) return textures.get(kind);
-  const texture = canvasTexture((ctx, n) => {
-    ctx.fillStyle = '#f1eee5'; ctx.fillRect(0, 0, n, n);
-    if (kind === 'gold') {
-      for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-        const v = 238 + Math.floor(rand() * 12);
-        ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fillRect(x * 32, y * 32, 32, 32);
-        ctx.fillStyle = '#a6a19b22'; ctx.fillRect(x * 32, y * 32, 32, .7); ctx.fillRect(x * 32, y * 32, .7, 32);
-      }
-      for (let i = 0; i < 22000; i++) { ctx.fillStyle = rand() > .5 ? '#ffffff05' : '#00000004'; ctx.fillRect(rand()*n,rand()*n,1,1); }
-    } else if (kind === 'wood') {
-      ctx.fillStyle = '#a49c8c'; ctx.fillRect(0,0,n,n);
-      for (let i = 0; i < 1200; i++) {
-        const x = rand()*n; ctx.beginPath();ctx.moveTo(x,0);
-        for(let y=0;y<=n;y+=12)ctx.lineTo(x+Math.sin(y*.018+i)*(.2+rand()*2),y);
-        ctx.strokeStyle=rand()>.35?'#473b2b32':'#efe2c81c';ctx.lineWidth=.3+rand()*1.4;ctx.stroke();
-      }
-    } else {
-      const image = ctx.getImageData(0,0,n,n);
-      for(let i=0;i<image.data.length;i+=4){const v=190+rand()*55;image.data[i]=v;image.data[i+1]=v;image.data[i+2]=v;image.data[i+3]=255;}
-      ctx.putImageData(image,0,0);
-      if(kind==='roof')for(let i=0;i<1800;i++){ctx.strokeStyle='#00000018';ctx.beginPath();const x=rand()*n,y=rand()*n;ctx.moveTo(x,y);ctx.lineTo(x+.6,y+rand()*42);ctx.stroke();}
-    }
-  });
-  textures.set(kind, texture); return texture;
-}
-
-function foliageTexture() {
-  return canvasTexture((ctx, n) => {
-    ctx.clearRect(0,0,n,n);
-    const image=ctx.createImageData(n,n);
-    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-      const dx=(x/n-.5)*2,dy=(y/n-.5)*2,angle=Math.atan2(dy,dx);
-      const radius=Math.hypot(dx,dy)/(1+.055*Math.sin(angle*13)+.035*Math.cos(angle*23));
-      const alpha=Math.max(0,Math.min(1,(.94-radius)/.22));
-      const v=160+rand()*65;const i=(y*n+x)*4;
-      image.data[i]=image.data[i+1]=image.data[i+2]=v;image.data[i+3]=alpha*255;
-    }
-    ctx.putImageData(image,0,0);
-    for(let i=0;i<1600;i++) {
-      const angle=rand()*Math.PI*2,r=Math.pow(rand(),.65)*.46*n;
-      const x=n/2+Math.cos(angle)*r,y=n/2+Math.sin(angle)*r;
-      const a=angle+(rand()-.5)*1.8,length=5+rand()*19;
-      const value=145+Math.floor(rand()*100);
-      ctx.strokeStyle=`rgba(${value},${value},${value},${.65+rand()*.35})`;ctx.lineWidth=.65+rand()*1.7;
-      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+Math.cos(a)*length,y+Math.sin(a)*length);ctx.stroke();
-    }
-  });
-}
-
-function cardGeometry() {
-  const p=[],normal=[],uv=[],indices=[];
-  for(const plane of [0,1,2]) {
-    const start=p.length/3;
-    for(const [x,y,u,v] of [[-1,-1,0,0],[1,-1,1,0],[1,1,1,1],[-1,1,0,1]]) {
-      p.push(...(plane===0?[x,y,0]:plane===1?[x,0,y]:[0,x,y]));
-      normal.push(...(plane===0?[0,0,1]:plane===1?[0,1,0]:[1,0,0]));uv.push(u,v);
-    }
-    indices.push(start,start+1,start+2,start,start+2,start+3);
+async function createRenderer() {
+  const forceWebGL = params.get('backend') === 'webgl', requiredLimits = {};
+  if (!forceWebGL && navigator.gpu) {
+    // Path tracing binds the whole scene, so ask for whatever the adapter offers.
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null);
+    if (adapter) for (const key of ['maxStorageBufferBindingSize', 'maxBufferSize', 'maxStorageBuffersPerShaderStage']) requiredLimits[key] = adapter.limits[key];
   }
-  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(p,3));g.setAttribute('normal',new THREE.Float32BufferAttribute(normal,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(indices);return g;
+  const result = new THREE.WebGPURenderer({ antialias: false, forceWebGL, powerPreference: 'high-performance', requiredLimits });
+  await result.init(); return result;
 }
 
-function addFoliage() {
-  const texture=foliageTexture(), geometry=cardGeometry();
-  for(const entry of config.foliage) {
-    const material=new THREE.MeshStandardMaterial({color:new THREE.Color(...entry.color),map:texture,alphaTest:.30,side:THREE.DoubleSide,roughness:.95});
-    const mesh=new THREE.InstancedMesh(geometry,material,entry.matrices.length);
-    entry.matrices.forEach((m,i)=>mesh.setMatrixAt(i,new THREE.Matrix4().fromArray(m)));
-    mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();mesh.castShadow=true;mesh.receiveShadow=true;mesh.name=entry.name;
-    mesh.userData.foliage=true;scene.add(mesh);landscapeGroups[entry.category].push(mesh);
-  }
-}
-
-function expandInstances(instanced) {
-  const src=instanced.geometry.toNonIndexed(), count=src.attributes.position.count, total=count*instanced.count;
-  const position=new Float32Array(total*3),normal=new Float32Array(total*3),uv=new Float32Array(total*2);
-  const m=new THREE.Matrix4(),nm=new THREE.Matrix3(),p=new THREE.Vector3(),n=new THREE.Vector3();
-  for(let instance=0;instance<instanced.count;instance++) {
-    instanced.getMatrixAt(instance,m);nm.getNormalMatrix(m);
-    for(let i=0;i<count;i++) {
-      const dest=instance*count+i;
-      p.fromBufferAttribute(src.attributes.position,i).applyMatrix4(m).toArray(position,dest*3);
-      n.fromBufferAttribute(src.attributes.normal,i).applyNormalMatrix(nm).toArray(normal,dest*3);
-      uv[dest*2]=src.attributes.uv.getX(i);uv[dest*2+1]=src.attributes.uv.getY(i);
-    }
-  }
-  src.dispose();const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(position,3));g.setAttribute('normal',new THREE.BufferAttribute(normal,3));g.setAttribute('uv',new THREE.BufferAttribute(uv,2));
-  const mesh=new THREE.Mesh(g,instanced.material);mesh.name=instanced.name;mesh.visible=instanced.visible;mesh.userData.expanded=true;return mesh;
-}
-
-function setupWater(geometry) {
-  const normals=canvasTexture((ctx,n)=>{
-    const image = ctx.createImageData(n, n);
-    // Integer frequencies make the ripple normals tile without seams.
-    const waves = [[2, 5, 5.5], [-5, 2, 3.1], [7, 6, 2.2], [-9, 13, 1.7], [13, 19, 1.0]];
-    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-      let nx = 0, ny = 0;
-      waves.forEach(([fx, fy, strength], phase) => {
-        const slope = Math.sin((x * fx + y * fy) * 2 * Math.PI / n + phase) * strength / Math.hypot(fx, fy);
-        nx += slope * fx;
-        ny += slope * fy;
-      });
-      const i = (y * n + x) * 4;
-      image.data.set([128 + nx, 128 + ny, 255, 255], i);
-    }
-    ctx.putImageData(image, 0, 0);
-  },256,false);
-  water=new Water(geometry,{textureWidth:mobile?512:1024,textureHeight:mobile?512:1024,waterNormals:normals,sunDirection:new THREE.Vector3(...config.sun.direction),sunColor:0xfff1cc,waterColor:0x294533,distortionScale:.20,alpha:1});
-  water.rotation.x=-Math.PI/2;water.position.y=config.pondHeight;water.name='Pond reflections';scene.add(water);
-  water.material.uniforms.size.value=9;
-  const renderReflection = water.onBeforeRender;
-  water.onBeforeRender = (...args) => {
-    if (!scene.overrideMaterial) renderReflection.apply(water, args);
-  };
-  const material=new THREE.MeshPhysicalMaterial({color:0x314a3e,roughness:.025,metalness:0,transmission:.60,ior:1.333,thickness:.35,side:THREE.DoubleSide,normalMap:normals,normalScale:new THREE.Vector2(.04,.04),attenuationColor:new THREE.Color(0x203b31),attenuationDistance:2});
-  traceWater=new THREE.Mesh(water.geometry,material);traceWater.copy(water,false);traceWater.material=material;traceWater.onBeforeRender=()=>{};
-  const bed=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:0x142820,roughness:1}));bed.rotation.x=-Math.PI/2;bed.position.y=config.pondHeight-.55;bed.name='Pond bed';scene.add(bed);
-}
-
-function setupLights() {
-  sun=new THREE.DirectionalLight(0xffedcf,config.sun.energy*1.65);sun.position.fromArray(config.sun.direction).multiplyScalar(45);sun.target.position.set(0,5,0);
-  sun.castShadow=true;sun.shadow.mapSize.set(mobile?1024:2048,mobile?1024:2048);sun.shadow.camera.left=-30;sun.shadow.camera.right=30;sun.shadow.camera.top=30;sun.shadow.camera.bottom=-30;sun.shadow.camera.near=.2;sun.shadow.camera.far=110;sun.shadow.bias=-.00004;sun.shadow.normalBias=.012;sun.shadow.autoUpdate=false;sun.shadow.needsUpdate=true;
-  scene.add(sun,sun.target);
-  scene.add(new THREE.HemisphereLight(0xc3dce6,0x5c602e,.32));
-  const pondFill=new THREE.PointLight(0xfff1d5,95,35,2);pondFill.position.set(0,2,13);scene.add(pondFill);
-  const eaveFill=new THREE.PointLight(0xffd99c,10,4,2);eaveFill.position.set(3.2,8.7,4.6);eaveFill.name='Eave closeup fill';scene.add(eaveFill);
-}
-
-function setupComposer() {
-  composer=new EffectComposer(renderer);composer.addPass(new RenderPass(scene,camera));
-  ao=new GTAOPass(scene,camera,innerWidth,innerHeight,undefined,{radius:.28,thickness:.7,distanceFallOff:1});ao.blendIntensity=.65;ao.enabled=!mobile;
-  // The override normal pass treats foliage cards as solid rectangles.
-  ao.setSceneClipBox(new THREE.Box3(new THREE.Vector3(-10, 0, -8), new THREE.Vector3(9, 14, 8)));
-  composer.addPass(ao);composer.addPass(new OutputPass());
-}
-
-function setPreset(id) {
-  const next=config.cameras.find(p=>p.id===id)||config.cameras[0];currentPreset=next;
-  const damping=controls.enableDamping;controls.enableDamping=false;controls.update();controls.enableDamping=damping;
-  camera.position.fromArray(next.position);camera.fov=next.fov;camera.near=['16','17','10'].includes(next.id)?.005:.08;camera.updateProjectionMatrix();
-  controls.target.fromArray(next.target);camera.lookAt(controls.target);controls.update();
-  for(const [category,nodes] of Object.entries(landscapeGroups)) nodes.forEach(o=>o.visible=category===next.landscape);
-  $('camera-presets').querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.camera===next.id)));
-  sun.shadow.needsUpdate=true;lastMotion=performance.now();traceDirty=true;sceneRevision++;needsRender=true;
-  if(mode==='pathtrace')ensureTrace().catch(traceFailure);
-}
-
-function renderRealtime() {
-  renderer.info.reset();
-  if(mode==='light')renderer.render(scene,camera);else composer.render();
-  needsRender=false;
-}
-
-async function ensureTrace() {
-  if(traceBuild)return traceBuild;
-  if(!traceDirty&&pathTracer)return;
-  traceBuild=(async()=>{
-    $('render-status').textContent='高画質の準備中';
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-    if(!pathTracer) {
-      pathTracer=new WebGLPathTracer(renderer);worker=new OfflineBVHWorker(BVH_WORKER_SOURCE);pathTracer.setBVHWorker(worker);
-      pathTracer.bounces=7;pathTracer.transmissiveBounces=5;pathTracer.filterGlossyFactor=.35;pathTracer.tiles.set(3,3);pathTracer.renderDelay=250;pathTracer.minSamples=1;pathTracer.fadeDuration=300;pathTracer.renderScale=mobile?.7:1;pathTracer.textureSize.set(512,512);
-      pathTracer.rasterizeScene=false;pathTracer.fadeDuration=0;
-      pathTracer.renderToCanvasCallback=(target,renderer,quad)=>{renderer.setRenderTarget(null);const clear=renderer.autoClear;renderer.autoClear=true;quad.render(renderer);renderer.autoClear=clear;};
-      pathTracer.rasterizeSceneCallback=()=>{if(needsRender)renderRealtime();};
-    }
-    if(traceScene)traceScene.traverse(o=>{if(o.userData.expanded||o.userData.traceGeometry)o.geometry.dispose();});
-    const revision=sceneRevision;
-    traceScene=scene.clone(true);
-    const replace=[];traceScene.traverse(o=>{if(o.isInstancedMesh)replace.push(o);});
-    for(const old of replace){const replacement=expandInstances(old);old.parent.add(replacement);old.parent.remove(old);}
-    // Ray tracing applies world transforms to vertex buffers. Decode quantized
-    // GLB attributes first so transformed positions remain floating point.
-    traceScene.traverse(o=>{
-      if(!o.isMesh||o.isInstancedMesh||o.userData.expanded)return;
-      const original=o.geometry,g=original.clone();
-      for(const [name,a] of Object.entries(original.attributes)){
-        const values=new Float32Array(a.count*a.itemSize);
-        for(let i=0;i<a.count;i++)for(let c=0;c<a.itemSize;c++)values[i*a.itemSize+c]=a.getComponent(i,c);
-        g.setAttribute(name,new THREE.BufferAttribute(values,a.itemSize));
-      }
-      o.geometry=g;o.userData.traceGeometry=true;
-    });
-    const oldWater=traceScene.getObjectByName('Pond reflections');if(oldWater){oldWater.parent.add(traceWater.clone());oldWater.parent.remove(oldWater);}
-    traceScene.environment=radiance;traceScene.background=radiance;
-    await pathTracer.setSceneAsync(traceScene,camera,{onProgress:p=>{$('render-status').textContent=`高画質の準備 ${Math.floor(p*100)}%`;}});
-    traceDirty=revision!==sceneRevision;pathTracer.reset();lastMotion=performance.now();needsRender=true;
-  })().finally(()=>{traceBuild=null;if(mode==='pathtrace'&&traceDirty)ensureTrace().catch(traceFailure);});
-  return traceBuild;
-}
-
-function traceFailure(error) {
-  console.warn('Path tracing unavailable',error);mode='realtime';$('quality').value='realtime';$('render-status').textContent='リアルタイム表示を使用';window.__kinkakujiTraceError=String(error);
-}
+const gpu = () => renderer.backend.isWebGPUBackend === true;
+const baseRatio = () => Math.min(devicePixelRatio, mode === 'light' ? 1 : mobile ? 1.25 : 1.5);
 
 function resize() {
-  camera.aspect=innerWidth/innerHeight;if(currentPreset)camera.fov=Math.min(85,currentPreset.fov*Math.max(1,.667/camera.aspect));camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);composer.setSize(innerWidth,innerHeight);pathTracer?.updateCamera();lastMotion=performance.now();needsRender=true;
+  camera.aspect = innerWidth / innerHeight; fit();
+  renderer.setPixelRatio(baseRatio() * scale); renderer.setSize(innerWidth, innerHeight); touch();
+}
+// The framing's own field of view; narrow windows widen it.
+function fit(fov = framing) {
+  framing = fov; if (film?.playing) return;
+  camera.fov = Math.min(85, framing * Math.max(1, .8 / camera.aspect)); camera.updateProjectionMatrix();
+}
+function touch() { movedAt = performance.now(); if (mode === 'pathtrace') stills?.moved(); }
+
+function setPreset(id) {
+  film.stop(); showFilm(false); preset = presets.find(p => p.id === id) ?? presets[0];
+  const damping = controls.enableDamping; controls.enableDamping = false; controls.update();
+  camera.position.fromArray(preset.position); controls.target.fromArray(preset.target); fit(preset.fov); controls.update(); controls.enableDamping = damping;
+  const rear = preset.id === '14';
+  garden.northWood.visible = !rear; pavilion && (pavilion.gardens.garden.visible = !rear, pavilion.gardens.rearGarden.visible = rear); leaves.rear.value = rear ? 1 : 0;
+  $('camera-presets').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.camera === preset.id)));
+  shadowKey = ''; touch(); if (mode === 'pathtrace') startTrace();
 }
 
-function animate() {
-  requestAnimationFrame(animate);if(!ready||document.hidden||contextLost||capturePending)return;
-  controls.update();const now=performance.now();
-  if(mode==='pathtrace'&&pathTracer&&!traceBuild&&!traceDirty&&now-lastMotion>350){pathTracer.renderSample();$('render-status').textContent=pathTracer.isCompiling?'高画質の準備中':`高画質 · ${Math.floor(pathTracer.samples)} samples`;}
-  else {if(needsRender)renderRealtime();if(!traceBuild)$('render-status').textContent=mode==='pathtrace'?'操作中 · リアルタイム':mode==='light'?'軽量表示':'リアルタイム';}
-  frames++;if(now-lastFPS>1200){fps=frames*1000/(now-lastFPS);frames=0;lastFPS=now;}
-  window.__kinkakuji={ready,preset:currentPreset.id,mode,samples:pathTracer?.samples??0,traceBuilding:!!traceBuild,drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,fps,get position(){return camera.position.toArray();},get contextLost(){return contextLost;},get orbit(){return {enabled:controls.enabled,rotate:controls.enableRotate,state:controls.state,pointers:controls._pointers,canvas:controls.domElement===renderer.domElement};}};
+function focusCamera() {
+  if (film.playing) return;
+  const distance = camera.position.distanceTo(controls.target);
+  grade.focus.value = distance; grade.aperture.value = distance < 7 && !world.explode ? THREE.MathUtils.clamp(1.5 / Math.max(distance, .8), .3, 1.1) : 0;
 }
 
-let radiance;
-async function init() {
-  const canvas=document.createElement('canvas');
-  const context=canvas.getContext('webgl2',{antialias:true,alpha:false,preserveDrawingBuffer:true,powerPreference:'high-performance'});
-  if(!context)throw new Error('WebGL 2 unavailable');
-  renderer=new THREE.WebGLRenderer({canvas,context,antialias:true,preserveDrawingBuffer:true});
-  renderer.setPixelRatio(Math.min(devicePixelRatio,lightDefault?1:1.5));renderer.setSize(innerWidth,innerHeight);renderer.toneMapping=THREE.AgXToneMapping;renderer.toneMappingExposure=1.05;renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.info.autoReset=false;
-  $('viewer').appendChild(canvas);canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();contextLost=true;$('render-status').textContent='描画が一時停止しました';});canvas.addEventListener('webglcontextrestored',()=>{contextLost=false;pathTracer?.reset();});
-  controls=new OrbitControls(camera,canvas);controls.enableDamping=!lightDefault;controls.dampingFactor=.075;controls.minDistance=.15;controls.maxDistance=160;controls.maxPolarAngle=Math.PI*.65;controls.addEventListener('change',()=>{lastMotion=performance.now();needsRender=true;pathTracer?.updateCamera();});
-  progress('形状と空の光を読み込んでいます',20);
-  const [glb,sky,settings]=await Promise.all([asset('kinkakuji.glb','asset-model'),asset('sky.hdr','asset-sky'),asset('scene.json','asset-config')]);config=settings;
-  const loader=new GLTFLoader();loader.setMeshoptDecoder(MeshoptDecoder);const loaded=await loader.parseAsync(glb,'');model=loaded.scene;scene.add(model);
-  progress('金箔と水面を仕上げています',60);
-  const parsed=new RGBELoader().parse(sky);radiance=new THREE.DataTexture(parsed.data,parsed.width,parsed.height,THREE.RGBAFormat,parsed.type);radiance.flipY=parsed.flipY??true;radiance.mapping=THREE.EquirectangularReflectionMapping;radiance.colorSpace=THREE.LinearSRGBColorSpace;radiance.needsUpdate=true;
-  scene.background=radiance;const pmrem=new THREE.PMREMGenerator(renderer);scene.environment=pmrem.fromEquirectangular(radiance).texture;pmrem.dispose();
-  model.traverse(o=>{
-    if(o.name==='garden'||o.name==='rearGarden')landscapeGroups[o.name].push(o);
-    if(!o.isMesh)return;o.castShadow=true;o.receiveShadow=true;
-    const mat=o.material,surface=mat.userData.surface;
-    if(['gold','wood','roof','stone','moss'].includes(surface)){
-      const texture=surfaceTexture(surface);mat.map=texture;mat.bumpMap=texture;mat.bumpScale=surface==='gold'?.00012:surface==='wood'?.012:surface==='roof'?.018:.035;mat.needsUpdate=true;
+function updateLight(now) {
+  sun.color.copy(U.lightColor.value);
+  const near = Math.max(.012, Math.min(.12, camera.position.distanceTo(controls.target) * .02));
+  if (Math.abs(near - camera.near) > near * .2) { camera.near = near; camera.updateProjectionMatrix(); }
+  // Close views get a tighter, sharper shadow frustum.
+  const close = camera.position.distanceTo(controls.target) < 9, d = U.lightDirection.value, key = `${close}|${d.x.toFixed(3)}|${d.y.toFixed(3)}|${world.build.toFixed(3)}|${world.explode.toFixed(2)}|${world.season.toFixed(2)}|${leaves.rear.value}|${!!pavilion}`;
+  const extent = close ? 10 : 36, target = sun.target.position;
+  if (close) target.copy(controls.target).setY(6); else target.set(0, 4, -3);
+  sun.position.copy(target).addScaledVector(d, 110);
+  Object.assign(sun.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent }); sun.shadow.camera.updateProjectionMatrix();
+  // Wind moves the canopy, so refresh periodically even when the sun is still.
+  if (key !== shadowKey || frame % (mode === 'light' ? 20 : 3) === 0) { sun.shadow.needsUpdate = true; shadowKey = key; }
+  const signature = [world.season.toFixed(2), world.hour.toFixed(2), world.snow.toFixed(1), world.overcast.toFixed(1)].join();
+  if (signature !== probeKey && (now - probeAt > 300 || frozen)) { probe.capture(); probeKey = signature; probeAt = now; }
+  if (reflections) {
+    const on = mode === 'hybrid' && world.build >= 1 && world.explode < .001;
+    if (reflections.enabled.value !== +on) { reflections.active = on; U.hybrid.value = +on; for (const m of [...lod.group.children, ...interior.children, ...pavilion?.group.children ?? []]) if (m.material.userData.trace.metalness > .5) m.material.envMapIntensity = on ? 0 : 1; }
+    reflections.frame.value = frame % 1024;
+  }
+}
+
+function startTrace() {
+  if (!stills || stills.building || !stills.stale) return;
+  $('render-status').textContent = '高画質の準備中';
+  stills.prepare(preset.id === '14' ? '14' : 'front', p => { $('render-status').textContent = `高画質の準備 ${Math.floor(p * 100)}%`; })
+    .then(() => { stills.moved(); if (mode === 'pathtrace' && stills.stale) startTrace(); })
+    .catch(error => { console.warn('Path tracing unavailable', error); traceError = String(error?.stack ?? error); window.__kinkakujiTraceError = traceError; setMode('realtime'); $('render-status').textContent = '高画質を開始できません'; });
+}
+
+const prepareTrace = async () => { startTrace(); while (stills?.building) await stills.building.catch(() => {}); };
+function renderTrace() { pipeline.develop(() => stills.render()); }
+
+function setMode(next) {
+  if (!gpu() && (next === 'hybrid' || next === 'pathtrace')) next = 'realtime';
+  mode = next; $('quality').value = next; scale = 1; slow = 0;
+  if (mode === 'hybrid' && !reflections) { reflections = new ReflectionTracer(lod.group, interior, probe); pipeline.build(particles, { trace: reflections }); }
+  if (mode === 'pathtrace') {
+    // The full model needs large storage buffers; smaller GPUs trace the simplified one.
+    const roomy = renderer.backend.device.limits.maxStorageBufferBindingSize >= 2 ** 28;
+    stills ??= new StillTracer(renderer, camera, { pavilion: (roomy && pavilion || lod).group, interior, garden, authored: pavilion ? [...pavilion.gardens.garden.children, ...pavilion.gardens.rearGarden.children] : [] }, { workerSource: BVH_WORKER_SOURCE, weights, capture: createSkyCapture(renderer) });
+    startTrace();
+  }
+  const light = mode === 'light';
+  if (light && !lightParticles) { lightParticles = createParticles({ density: .35 }); addGoldLeaf(lightParticles, lod.group, {}, 6000); scene.add(lightParticles.scene); }
+  if (lightParticles) lightParticles.scene.visible = light;
+  leaves.detail.value = light ? .5 : 1; layers(); resize();
+}
+function layers() {
+  const full = pavilion && mode !== 'light';
+  camera.layers.set(0); camera.layers.enable(full ? LAYER_FULL : LAYER_LOD); if (mode === 'light') camera.layers.enable(LAYER_FX);
+}
+
+const SEASONS = ['冬', '春', '夏', '秋'];
+function showWorld() {
+  $('season').value = world.season; $('hour').value = world.hour;
+  $('season-label').textContent = SEASONS[Math.round(world.season) % 4]; const h = Math.floor(world.hour); $('hour-label').textContent = `${h}:${String(Math.floor((world.hour - h) * 60)).padStart(2, '0')}`;
+  $('weather').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.weather === world.weather)));
+}
+function showFilm(on) { document.documentElement.classList.toggle('playing', on); if (!on) $('caption').classList.remove('shown'); $('film').textContent = on ? '停止' : '上映'; }
+
+function step(delta) {
+  if (film.playing) {
+    const state = film.update(delta);
+    if (state.finished) { setWeather('clear', true); setPreset('01'); showWorld(); }
+    else {
+      if (state.changed && state.index === 0) sound.enabled && sound.temple();
+      if (state.caption) $('caption').textContent = state.caption; $('caption').classList.toggle('shown', !!state.caption);
     }
+  } else {
+    stepWeather(delta);
+    if (building !== null) { building += delta; world.build = Math.min(1, building / 11); if (world.build >= 1) building = null; }
+    const approach = (key, to, rate) => { world[key] += THREE.MathUtils.clamp(to - world[key], -rate * delta, rate * delta); };
+    approach('explode', explodeTo, .7); approach('illumination', lightTo, .8);
+  }
+  const { elevation } = updateWorld(delta); focusCamera();
+  // Visible shafts need low sun and moist air.
+  grade.rays.value = mode === 'light' ? 0 : .09 * world.mist * THREE.MathUtils.smoothstep(elevation, -1, 2) * (1 - THREE.MathUtils.smoothstep(elevation, 14, 30)) * (1 - world.overcast);
+  const key = StillTracer.key(); if (key !== worldKey) { worldKey = key; changedAt = performance.now(); }
+  // Sunlit snow is dazzling: stop down a little.
+  grade.exposure.value = 1.22 * (1 - .24 * world.snow * (1 - world.overcast) * (1 - U.night.value));
+}
+
+function adapt(delta) {
+  if (frozen || mode === 'pathtrace' || document.hidden) return;
+  // Hold the frame rate by trading resolution, with hysteresis.
+  slow += delta > 1 / 38 ? 1 : delta < 1 / 57 ? -.35 : 0;
+  if (slow > 45 && scale > .55) { scale = Math.max(.55, scale - .12); slow = 0; resize(); }
+  else if (slow < -200 && scale < 1) { scale = Math.min(1, scale + .06); slow = 0; resize(); }
+}
+
+function draw(now, delta) {
+  frame++; step(delta);
+  if (!film.playing) controls.update();
+  camera.updateMatrixWorld(); updateLamp(); updateLight(now); leaves.update(camera);
+  const active = mode === 'light' ? lightParticles : particles; active.update(camera, world);
+  pipeline.render(mode === 'hybrid' ? 'realtime' : mode === 'pathtrace' ? 'realtime' : mode);
+}
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  if (!ready || document.hidden || capture) return;
+  const delta = Math.min(.1, (now - last) / 1000 || .016); last = now; fps += (1 / Math.max(delta, .001) - fps) * .05; adapt(delta); sound.update();
+  const still = mode === 'pathtrace' && stills?.scene && !stills.building && !film.playing && building === null && now - movedAt > 350 && now - changedAt > 1400;
+  if (still && stills.stale) startTrace();
+  if (still && !stills.building) {
+    renderTrace();
+    controls.update(); const n = Math.floor(stills.samples); $('render-status').textContent = stills.denoiser.complete ? `高画質 · ${n} · ノイズ除去済み` : `高画質 · ${n} samples`;
+  } else {
+    draw(now, delta);
+    if (!stills?.building) $('render-status').textContent = mode === 'light' ? '軽量表示' : mode === 'hybrid' ? 'レイトレ反射' : mode === 'pathtrace' ? '操作中' : gpu() ? 'WebGPU' : 'WebGL 2';
+  }
+  report();
+}
+function report() {
+  window.__kinkakuji = { ready, frame, preset: preset.id, mode, backend: gpu() ? 'webgpu' : 'webgl', samples: stills?.count?.avg ?? 0, denoised: !!stills?.denoiser.complete, traceBuilding: !!stills?.building, hybrid: reflections?.enabled.value ?? 0, leaves: leaves.count, drawCalls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles, fps, scale, world: { ...world }, film: film.playing ? film.time : null, position: camera.position.toArray(), full: !!pavilion };
+}
+
+function wire() {
+  for (const p of presets) { const b = document.createElement('button'); b.type = 'button'; b.textContent = p.label; b.dataset.camera = p.id; b.setAttribute('aria-pressed', 'false'); b.addEventListener('click', () => setPreset(p.id)); $('camera-presets').appendChild(b); }
+  for (const [key, { label }] of Object.entries(WEATHER)) { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.dataset.weather = key; b.addEventListener('click', () => { setWeather(key); showWorld(); touch(); }); $('weather').appendChild(b); }
+  $('season').addEventListener('input', e => { world.season = +e.target.value; showWorld(); touch(); }); $('hour').addEventListener('input', e => { world.hour = +e.target.value; showWorld(); touch(); });
+  $('quality').addEventListener('change', e => setMode(e.target.value)); $('reset-view').addEventListener('click', () => setPreset(preset.id));
+  $('film').addEventListener('click', () => play()); $('build').addEventListener('click', () => { building = 0; world.build = 0; explodeTo = 0; $('explode').setAttribute('aria-pressed', 'false'); });
+  const toggle = (id, action) => $(id).addEventListener('click', () => { const on = $(id).getAttribute('aria-pressed') !== 'true'; $(id).setAttribute('aria-pressed', String(on)); action(on); touch(); });
+  toggle('explode', on => { explodeTo = on ? 1 : 0; if (on) frameExploded(); else setPreset(preset.id); });
+  toggle('illumination', on => { lightTo = on ? 1 : 0; if (on && U.night.value < .3) { world.hour = 18.6; showWorld(); } });
+  toggle('sound', on => { if (on) sound.start().catch(() => $('sound').setAttribute('aria-pressed', 'false')); else sound.stop(); });
+  $('save-image').addEventListener('click', () => {
+    if (mode === 'pathtrace' && stills?.scene) renderTrace(); else draw(performance.now(), 0);
+    capture = true; $('save-image').disabled = true;
+    renderer.domElement.toBlob(blob => { capture = false; $('save-image').disabled = false; if (!blob) return; if (saveURL) URL.revokeObjectURL(saveURL); saveURL = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = saveURL; a.download = `Kinkakuji_${preset.id}.png`; a.click(); }, 'image/png');
   });
-  const garden = createGarden(config.pondHeight, surfaceTexture('moss'));
-  config.cameras.push(gardenCamera);
-  scene.add(garden.banks, garden.woodland);
-  landscapeGroups.garden.push(garden.woodland);
-  addFoliage();setupLights();setupWater(garden.waterGeometry);setupComposer();
-  for(const preset of config.cameras){const button=document.createElement('button');button.textContent=preset.label;button.dataset.camera=preset.id;button.type='button';button.setAttribute('aria-pressed','false');button.addEventListener('click',()=>setPreset(preset.id));$('camera-presets').appendChild(button);}
-  mode=lightDefault?'light':'realtime';$('quality').value=mode;
-  setPreset(params.get('view')||'01');ready=true;resize();renderRealtime();progress('準備ができました',100);$('loading').classList.add('done');
-  for(const id of ['quality','reset-view','save-image'])$(id).disabled=false;
-  if(!context.getExtension('EXT_color_buffer_float')){$('quality').querySelector('[value="pathtrace"]').disabled=true;}
-  $('quality').addEventListener('change',async e=>{mode=e.target.value;controls.enableDamping=mode!=='light';needsRender=true;renderer.setPixelRatio(Math.min(devicePixelRatio,mode==='light'?1:mobile?1.25:1.5));resize();if(mode==='pathtrace')await ensureTrace().catch(traceFailure);else pathTracer?.reset();});
-  $('reset-view').addEventListener('click',()=>setPreset(currentPreset.id));
-  $('save-image').addEventListener('click',()=>{
-    if(mode==='realtime')renderRealtime();
-    capturePending=true;$('save-image').disabled=true;
-    canvas.toBlob(blob=>{capturePending=false;$('save-image').disabled=false;if(!blob)return;if(saveURL)URL.revokeObjectURL(saveURL);saveURL=URL.createObjectURL(blob);const a=document.createElement('a');a.href=saveURL;a.download=`Kinkakuji_${currentPreset.id}.png`;a.click();},'image/png');
+  addEventListener('resize', resize);
+  const interrupt = () => { if (film.playing) { film.stop(); setWeather('clear', true); showFilm(false); setPreset('01'); showWorld(); } };
+  renderer.domElement.addEventListener('pointerdown', interrupt);
+  addEventListener('keydown', e => {
+    if (['SELECT', 'INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+    if (e.key === 'Escape') interrupt();
+    const index = Number(e.key) - 1; if (index >= 0 && index < presets.length) setPreset(presets[index].id);
   });
-  addEventListener('resize',resize);addEventListener('keydown',e=>{if(['SELECT','INPUT','TEXTAREA'].includes(e.target.tagName))return;const index=Number(e.key)-1;if(index>=0&&index<config.cameras.length)setPreset(config.cameras[index].id);});
-  animate();if(params.get('quality')==='high'){mode='pathtrace';$('quality').value='pathtrace';ensureTrace().catch(traceFailure);}
-  if(params.has('inspect'))window.__inspectTrace=()=>{capturePending=true;const rt=pathTracer._pathTracer.target;const data=new Float32Array(rt.width*rt.height*4);renderer.readRenderTargetPixels(rt,0,0,rt.width,rt.height,data);let max=0,min=Infinity,bad=0;for(let i=0;i<data.length;i+=4)for(let c=0;c<3;c++){const v=data[i+c];if(!Number.isFinite(v))bad++;else{max=Math.max(max,v);min=Math.min(min,v);}}return {min,max,bad,target:[rt.width,rt.height],opacity:pathTracer._quad.material.opacity,alpha:pathTracer._pathTracer.alpha};};
+  controls.addEventListener('change', touch);
+}
+// High enough to look down onto each floor.
+function frameExploded() { controls.target.set(0, 10.6, 0); camera.position.set(17, 17, 43); fit(33); controls.update(); }
+function play(time = 0) {
+  if (film.playing) { film.stop(); setWeather('clear', true); showFilm(false); setPreset('01'); showWorld(); return; }
+  if (mode === 'pathtrace') setMode('realtime');
+  building = null; explodeTo = lightTo = 0; for (const id of ['explode', 'illumination']) $(id).setAttribute('aria-pressed', 'false');
+  setPreset('01'); film.start(time); showFilm(true);
+}
+
+async function loadFull() {
+  if (params.has('lodonly') || mobile && !params.has('full')) return;
+  const loaded = await loadPavilion(await asset('kinkakuji.glb', 'asset-model'), probe.pavilion);
+  // Compile before the swap so the coarse model stays up without a hitch.
+  scene.add(loaded.group, loaded.gardens.garden, loaded.gardens.rearGarden); loaded.gardens.rearGarden.visible = preset.id === '14'; loaded.gardens.garden.visible = preset.id !== '14';
+  pavilion = loaded; stills = null; layers(); shadowKey = ''; if (mode === 'hybrid') reflections.enabled.value = -1; if (mode === 'pathtrace') setMode(mode); touch();
+}
+
+async function init() {
+  await progress('描画を準備しています', 8); renderer = await createRenderer();
+  renderer.setPixelRatio(baseRatio()); renderer.setSize(innerWidth, innerHeight); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.toneMapping = THREE.NoToneMapping;
+  $('viewer').appendChild(renderer.domElement); renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+  if (!gpu()) for (const value of ['hybrid', 'pathtrace']) $('quality').querySelector(`[value=${value}]`).disabled = true;
+  world.season = +(params.get('season') ?? 0); world.hour = +(params.get('hour') ?? 8.3); setWeather(params.get('weather') ?? 'clear', true); world.snow = params.has('snow') ? +params.get('snow') : world.season < .5 && !params.has('weather') ? 1 : world.snow;
+  explodeTo = world.explode = +(params.get('explode') ?? 0); world.build = +(params.get('build') ?? 1); lightTo = world.illumination = +(params.get('light') ?? 0); updateWorld(+(params.get('t') ?? 3));
+  const [config, lodBuffer, denoise] = await Promise.all([asset('scene.json', 'asset-config'), asset('kinkakuji-lod.glb', 'asset-lod'), gpu() ? asset('denoise.tza', 'asset-denoise') : null]);
+  if (denoise) weights = URL.createObjectURL(new Blob([denoise]));
+  presets = [...config.cameras, gardenCamera];
+  await progress('庭を育てています', 30); garden = createGarden(config.foliage, { density: +(params.get('density') ?? (mobile ? .45 : 1)) });
+  await progress('空と光を整えています', 50); probe = createProbe(renderer, garden); scene.environment = probe.sky; scene.fogNode = fog(fogColor, fogAmount);
+  lod = await loadPavilion(lodBuffer, probe.pavilion, { lod: true }); interior = createInterior(probe.pavilion);
+  leaves = createLeaves(renderer, garden.grove); water = createWater(garden.waterGeometry, ISLANDS, { resolution: mobile ? .35 : .5 });
+  scene.add(createSky(), garden.group, lod.group, interior, leaves.mesh, water.mesh);
+  sun = new THREE.DirectionalLight(0xffffff, 1); sun.castShadow = true; sun.shadow.mapSize.setScalar(mobile ? 1024 : 3072); sun.shadow.bias = -.0002; sun.shadow.normalBias = .035; sun.shadow.autoUpdate = false; sun.shadow.camera.near = 1; sun.shadow.camera.far = 230;
+  sun.shadow.camera.layers.set(0); sun.shadow.camera.layers.enable(LAYER_LOD); scene.add(sun, sun.target);
+  const lamp = new THREE.PointLight(0xffa04a, 0, 40, 1.6); lamp.position.set(5, 1.2, 14); scene.add(lamp);
+  controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = .075; controls.minDistance = .15; controls.maxDistance = 130; controls.maxPolarAngle = Math.PI * .65;
+  film = new Film(camera, controls); pipeline = new Pipeline(renderer, scene, camera, sun);
+  particles = createParticles({ anchor: pipeline }); addGoldLeaf(particles, lod.group, pipeline); pipeline.build(particles);
+  wire(); setMode('realtime'); setPreset(params.get('view') ?? '01');
+  if (params.has('cam')) { const v = params.get('cam').split(',').map(Number); camera.position.fromArray(v); controls.target.fromArray(v, 3); fit(v[6] ?? 40); controls.update(); }
+  else if (world.explode) { frameExploded(); $('explode').setAttribute('aria-pressed', 'true'); }
+  const requested = params.get('quality') === 'high' ? 'pathtrace' : params.get('render') ?? (mobile ? 'light' : 'realtime');
+  if (frozen) await loadFull();
+  if (requested !== 'realtime') setMode(requested);
+  if (params.has('film')) { play(+params.get('film') || 0); }
+  showWorld(); updateLamp = () => { lamp.intensity = 95 * U.illumination.value; };
+  await progress('金箔と水面を仕上げています', 75);
+  if (frozen) {
+    const gpuTimes = [];
+    for (let i = 0; i < +params.get('frames'); i++) { await new Promise(requestAnimationFrame); draw(performance.now() + i * 1000, params.has('film') ? 0 : .016); const t = performance.now(); await renderer.backend.device?.queue.onSubmittedWorkDone(); gpuTimes.push(Math.round(performance.now() - t)); }
+    $('loading').classList.add('done'); ready = true; report(); window.__kinkakuji.visible = await leaves.visible(); window.__kinkakuji.gpuTimes = gpuTimes;
+    // Drives the checks in tools/: apply state, render a few frames, report.
+    window.__inspect = async ({ state = {}, weather, view, cam, render, filmTime, explode, count = 3, trace = 0 }) => {
+      if (render && render !== mode) setMode(render);
+      if (view) setPreset(view);
+      if (weather) setWeather(weather, true);
+      Object.assign(world, state); if ('explode' in state) { explodeTo = world.explode; if (explodeTo) frameExploded(); } if ('illumination' in state) lightTo = world.illumination; updateWorld();
+      if (cam) { camera.position.fromArray(cam); controls.target.fromArray(cam, 3); fit(cam[6] ?? 40); controls.update(); }
+      if (filmTime !== undefined) { if (!film.playing) play(filmTime); film.time = filmTime; }
+      for (let i = 0; i < count; i++) { await new Promise(requestAnimationFrame); draw(performance.now() + i * 1000, film.playing ? 0 : .016); await renderer.backend.device?.queue.onSubmittedWorkDone(); }
+      if (trace) { await prepareTrace(); for (let i = 0; i < trace; i++) { await new Promise(requestAnimationFrame); renderTrace(); await renderer.backend.device.queue.onSubmittedWorkDone(); } }
+      if (film.playing && filmTime === undefined) { film.stop(); showFilm(false); }
+      report(); return window.__kinkakuji;
+    };
+    return;
+  }
+  draw(performance.now(), .016); await progress('準備ができました', 100); $('loading').classList.add('done'); ready = true;
+  for (const id of ['quality', 'reset-view', 'save-image', 'film', 'build', 'explode', 'illumination', 'sound']) $(id).disabled = false;
+  requestAnimationFrame(animate); await loadFull();
 }
 init().catch(fail);
