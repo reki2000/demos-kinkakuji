@@ -124,7 +124,7 @@ async function startTrace() {
   const damping = controls.enableDamping; controls.enableDamping = false; controls.update(); controls.enableDamping = damping;
   building = null; world.build = 1; world.explode = explodeTo; world.illumination = lightTo;
   draw(performance.now(), 0);
-  const job = tracing = { phase: 'prepare', progress: 0, shown: false }, cancelled = () => tracing !== job, view = preset.id === '14' ? '14' : 'front';
+  const job = tracing = { phase: 'prepare', progress: 0, shown: false, queued: 0 }, cancelled = () => tracing !== job, view = preset.id === '14' ? '14' : 'front';
   $('raytrace').disabled = true; $('render-status').textContent = 'レイトレ'; showTrace('準備中 0%', 0);
   try {
     // An earlier, cancelled preparation may still be winding down.
@@ -155,9 +155,11 @@ function cancelTrace() {
 }
 
 function traceFrame() {
-  const job = tracing; if (job.phase === 'prepare' || job.phase === 'done') return;
+  const job = tracing; if (job.phase === 'prepare' || job.phase === 'done' || job.queued >= 2) return;
   const finished = stills.complete;
   pipeline.develop(() => stills.render(), job.width, job.height);
+  // Without a limit slow GPUs fall behind, and progress and cancelling lag with them.
+  job.queued++; renderer.backend.device.queue.onSubmittedWorkDone().finally(() => { job.queued--; });
   if (stills.visible) {
     if (!job.shown) { job.shown = true; renderer.setPixelRatio(traceRatio()); }
     pipeline.present();
