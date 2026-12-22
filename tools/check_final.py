@@ -14,7 +14,7 @@ async def main():
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('console', lambda m: errors.append(m.text[:600]) if m.type == 'error' else None)
         page.on('request', lambda r: requests.append(r.url) if r.url.startswith(('http:', 'https:')) else None)
-        url = 'http://127.0.0.1:8765/Kinkakuji.html?render=light&lodonly&density=.15'
+        url = 'http://127.0.0.1:8765/Kinkakuji.html?render=light&lodonly&density=.15&samples=1'
         await page.goto(url, wait_until='domcontentloaded'); await context.set_offline(True)
         await page.wait_for_function('window.__kinkakuji?.ready && !document.querySelector("#film").disabled')
         def passed(name, value=True): checks[name] = bool(value); print(name, bool(value), flush=True)
@@ -35,9 +35,18 @@ async def main():
         await page.click('#build'); await page.wait_for_function('window.__kinkakuji.world.build < .5'); passed('assembly')
         await page.click('#film'); await page.wait_for_function('window.__kinkakuji.film > .5'); await page.mouse.click(400, 50)
         await page.wait_for_function('window.__kinkakuji.film === null && window.__kinkakuji.world.build === 1'); passed('film_and_interrupt')
-        await page.set_viewport_size({'width': 260, 'height': 180}); await page.evaluate('() => { const q = document.getElementById("quality"); q.value = "pathtrace"; q.dispatchEvent(new Event("change")); }')
-        await page.wait_for_function('window.__kinkakuji.samples >= .5 || window.__kinkakujiTraceError')
-        passed('path_tracing', not await page.evaluate('window.__kinkakujiTraceError')); last = await state()
+        await page.set_viewport_size({'width': 260, 'height': 180}); await page.wait_for_timeout(500)
+        trace = 'window.__kinkakuji.trace'; button = page.locator('#raytrace')
+        async def press(): await page.evaluate('document.getElementById("raytrace").click()')
+        async def turn():
+            # The panel covers most of this tiny window, so drive the controls directly.
+            await page.evaluate('''() => { const c = document.querySelector('canvas'); const send = (type, x) => c.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: x, clientY: 40, bubbles: true }));
+              c.setPointerCapture = c.releasePointerCapture = () => {}; send('pointerdown', 100); send('pointermove', 130); send('pointerup', 130); }''')
+        await press(); await page.wait_for_function(f'{trace}?.phase === "prepare" && {trace}.progress > 0'); passed('trace_progress_shown', await button.is_disabled() and not await page.evaluate('document.getElementById("trace").hidden'))
+        await turn(); await page.wait_for_function(f'{trace} === null'); passed('trace_cancel_preparing', await button.is_enabled() and await page.evaluate('document.getElementById("trace").hidden'))
+        await press(); await page.wait_for_function(f'{trace}?.shown || window.__kinkakujiTraceError'); passed('path_tracing', not await page.evaluate('window.__kinkakujiTraceError'))
+        await turn(); await page.wait_for_function(f'{trace} === null'); passed('trace_cancel_rendering', await button.is_enabled())
+        await press(); await page.wait_for_function(f'{trace}?.phase === "done"'); passed('trace_completes', await button.is_disabled()); last = await state()
         external = [r for r in requests if r != url]
         report = {'checks': checks, 'external_requests': external, 'errors': errors, 'backend': last['backend'], 'samples': last['samples'], 'renderer': 'Chromium with SwiftShader; not a benchmark of a physical GPU.'}
         (OUT / 'final_report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)); await browser.close()
