@@ -8,6 +8,7 @@
     "serve": "python3 serve.py"
   },
   "dependencies": {
+    "oidn-web": "0.5.0",
     "three": "0.185.0",
     "three-gpu-pathtracer": "0.0.26",
     "three-mesh-bvh": "0.9.15",
