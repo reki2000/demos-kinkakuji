@@ -16,6 +16,6 @@
   "external_requests": [],
   "errors": [],
   "backend": "webgpu",
-  "samples": 1.1693162393162393,
+  "samples": 1.1699786324786325,
   "renderer": "Chromium with SwiftShader; not a benchmark of a physical GPU."
 }
