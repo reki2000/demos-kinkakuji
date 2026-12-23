@@ -1,5 +1,6 @@
 {
   "checks": {
+    "bilingual_labels_and_gpu": true,
     "offline_start": true,
     "orbit": true,
     "reset": true,
