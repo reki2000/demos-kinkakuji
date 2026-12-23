@@ -11,11 +11,15 @@
     "explode": true,
     "assembly": true,
     "film_and_interrupt": true,
-    "path_tracing": true
+    "trace_progress_shown": true,
+    "trace_cancel_preparing": true,
+    "path_tracing": true,
+    "trace_cancel_rendering": true,
+    "trace_completes": true
   },
   "external_requests": [],
   "errors": [],
   "backend": "webgpu",
-  "samples": 1.1699786324786325,
+  "samples": 1,
   "renderer": "Chromium with SwiftShader; not a benchmark of a physical GPU."
 }

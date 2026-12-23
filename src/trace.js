@@ -87,31 +87,39 @@ export class ReflectionTracer {
 
 // Reference mode: progressive path tracing of the current season, hour and weather.
 export class StillTracer {
-  constructor(renderer, camera, parts, { workerSource, weights, capture }) {
+  constructor(renderer, camera, parts, { workerSource, weights, capture, samples = 96 }) {
     Object.assign(this, { renderer, camera, parts, capture });
     this.worker = new OfflineBVHWorker(workerSource);
     this.tracer = new WebGPUPathTracer(renderer);
-    Object.assign(this.tracer, { maxBounces: 7, maxTransparentBounces: 6, filterGlossyFactor: .5, renderDelay: 200, minSamples: 1, maxSamples: 96, renderScale: 1, clampIndirect: 6, commonAttributes: ['normal'] });
+    Object.assign(this.tracer, { maxBounces: 7, maxTransparentBounces: 6, filterGlossyFactor: .5, renderDelay: 200, minSamples: 1, maxSamples: samples, dynamicLowRes: false, fadeDuration: 0, synchronizeRenderSize: false, clampIndirect: 6, commonAttributes: ['normal'] });
     this.denoiser = new OIDNDenoiser({ initUNetFromURL, auxWeightsUrl: weights }); this.tracer.setDenoiser(this.denoiser);
-    this.signature = null; this.building = null;
+    // Without a denoiser the accumulated image still stands on its own.
+    const denoise = this.denoiser.denoise.bind(this.denoiser);
+    this.denoiser.denoise = (...buffers) => denoise(...buffers).catch(error => { console.warn('Denoising unavailable', error); this.undenoised = true; this.tracer.setDenoiser(null); });
+    this.signature = null; this.building = null; this.origin = camera.position.clone(); this.epoch = 0;
   }
 
   static key() { return JSON.stringify([world.season.toFixed(2), world.hour.toFixed(2), world.snow.toFixed(1), world.wetness.toFixed(1), world.overcast.toFixed(1), world.explode.toFixed(1), world.illumination.toFixed(1)]); }
-  get stale() { return this.signature !== StillTracer.key() + this.view; }
+  // Foliage density depends on distance, so a far camera move also needs a new scene.
+  isStale(view) { return this.signature !== StillTracer.key() + view || this.origin.distanceTo(this.camera.position) > 25; }
 
-  prepare(view, onProgress) {
+// Resolves to false when `cancelled` turns true before the scene is ready.
+  prepare(view, onProgress, cancelled) {
     this.view = view;
-    return this.building ??= this.#prepare(onProgress).finally(() => { this.building = null; });
+    return this.building ??= this.#prepare(onProgress, cancelled).finally(() => { this.building = null; });
   }
 
-  async #prepare(onProgress) {
-    const signature = StillTracer.key() + this.view, scene = new THREE.Scene(), random = randomGenerator(12);
+  async #prepare(onProgress, cancelled) {
+    // Yield between meshes so camera input can cancel the preparation.
+    const breathe = async value => { onProgress(value); await new Promise(resolve => setTimeout(resolve)); return cancelled(); };
+    const discard = () => { scene.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); scene.environment?.dispose(); return false; };
+    const origin = this.camera.position.clone(), signature = StillTracer.key() + this.view, scene = new THREE.Scene(), random = randomGenerator(12);
     const { pavilion, interior, garden, authored } = this.parts, snow = world.snow, lift = U.lift.value.toArray();
     const snowColor = [.82, .85, .9];
     const standard = (parameters) => new THREE.MeshPhysicalMaterial({ side: THREE.DoubleSide, ...parameters });
     // Snow, moss and leaf squares become vertex colour, since the tracer reads
     // plain materials rather than shader graphs.
-    const convert = (mesh, shade, material) => {
+    const convert = (mesh, shade, material, open = false) => {
       const g = mesh.geometry, count = g.attributes.position.count, position = Float32Array.from(g.attributes.position.array), normal = Float32Array.from(g.attributes.normal.array), color = new Float32Array(count * 3);
       const light = g.attributes._light, part = g.attributes._part, p = new THREE.Vector3(), n = new THREE.Vector3();
       if (!mesh.matrixWorld.equals(new THREE.Matrix4())) { const m = mesh.matrixWorld; for (let i = 0; i < count; i++) p.fromArray(position, i * 3).applyMatrix4(m).toArray(position, i * 3); }
@@ -132,18 +140,23 @@ export class StillTracer {
         for (let i = 0; i < uvs.length; i++) uvs[i] /= .109 * 8; out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
       }
       out.setIndex(new THREE.BufferAttribute(g.index ? Uint32Array.from(g.index.array) : Uint32Array.from({ length: count }, (_, i) => i), 1));
+      if (open) out.setIndex(new THREE.BufferAttribute(cutaway(out.index.array, g), 1));
       const result = new THREE.Mesh(out, material); result.name = mesh.name; scene.add(result);
     };
     const leafMap = this.leafMap ??= goldTexture();
-    for (const mesh of [...pavilion.children, ...interior.children]) {
+    const buildings = [...pavilion.children, ...interior.children], grounds = [...garden.group.children, ...authored], total = buildings.length + grounds.length;
+    let converted = 0;
+    for (const mesh of buildings) {
+      if (await breathe(.35 * converted++ / total)) return discard();
       const { color, roughness, metalness } = mesh.material.userData.trace, gilded = metalness === 1;
       const glow = /Shoji/.test(mesh.name) ? world.illumination * U.night.value : 0;
-      convert(mesh, () => [color.r, color.g, color.b], standard({ vertexColors: true, roughness, metalness, map: gilded ? leafMap : null, emissive: new THREE.Color(1, .56, .22), emissiveIntensity: glow * 1.5 }));
+      convert(mesh, () => [color.r, color.g, color.b], standard({ vertexColors: true, roughness, metalness, map: gilded ? leafMap : null, emissive: new THREE.Color(1, .56, .22), emissiveIntensity: glow * 1.5 }), U.cutaway.value > .5 && mesh.parent === pavilion);
     }
     const mottled = (a, b) => p => { const t = .5 + .28 * Math.sin(p.x * .9 + Math.sin(p.z * 1.3) * 2) + .22 * Math.sin(p.z * 2.3 + p.x * 3.1); return a.map((v, i) => v + (b[i] - v) * t); };
     const visible = o => { for (; o; o = o.parent) if (!o.visible) return false; return true; };
     const rough = 1 - world.wetness * .6;
-    for (const mesh of [...garden.group.children, ...authored]) {
+    for (const mesh of grounds) {
+      if (await breathe(.35 * converted++ / total)) return discard();
       if (!visible(mesh) || mesh.isInstancedMesh) continue; mesh.updateMatrixWorld(true);
       const tint = mesh.geometry.attributes.color;
       const shade = /bank|Island/.test(mesh.name) ? mottled([.05, .055, .02], [.13, .16, .04]) : /Hills/.test(mesh.name) ? mottled([.03, .05, .02], [.09, .11, .04]) : /Stone|granite|stone/.test(mesh.name) ? mottled([.10, .105, .08], [.22, .21, .18]) : tint ? (p, n, i) => [tint.getX(i) * .8, tint.getY(i) * .8, tint.getZ(i) * .8] : mottled([.10, .08, .05], [.15, .12, .07]);
@@ -155,13 +168,17 @@ export class StillTracer {
     const sun = new THREE.DirectionalLight(0xffffff, 1); sun.color.copy(U.lightColor.value); sun.position.copy(U.lightDirection.value).multiplyScalar(100); scene.add(sun, sun.target);
     if (world.illumination * U.night.value > .01) { const lamp = new THREE.PointLight(0xffa04a, 260 * world.illumination * U.night.value); lamp.position.set(5, 1.4, 14); scene.add(lamp); }
     const sky = await this.capture(); scene.environment = scene.background = sky;
-    const meshes = []; scene.traverse(o => { if (o.isMesh) meshes.push(o); });
-    for (const [i, mesh] of meshes.entries()) {
-      onProgress?.(i / meshes.length);
-      if (mesh.geometry.index.count > 60000) mesh.geometry.boundsTree = await this.worker.generate(mesh.geometry, { strategy: SAH, targetLeafSize: 5 });
+    if (await breathe(.35)) return discard();
+    const large = []; scene.traverse(o => { if (o.isMesh && o.geometry.index.count > 60000) large.push(o.geometry); });
+    const sum = large.reduce((n, g) => n + g.index.count, 0); let done = 0;
+    for (const geometry of large) {
+      const count = geometry.index.count;
+      geometry.boundsTree = await this.worker.generate(geometry, { strategy: SAH, targetLeafSize: 5, onProgress: p => onProgress(.35 + .65 * (done + count * (p || 0)) / sum) });
+      done += count; if (await breathe(.35 + .65 * done / sum)) return discard();
     }
-    const previous = this.scene; this.tracer.setScene(scene, this.camera); this.scene = scene; this.signature = signature;
+    const previous = this.scene; this.tracer.setScene(scene, this.camera); this.scene = scene; this.signature = signature; this.origin = origin;
     previous?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); previous?.environment.dispose();
+    return true;
   }
 
   #water(source) {
@@ -203,9 +220,32 @@ export class StillTracer {
     const material = new THREE.MeshPhysicalMaterial({ map: this.leafAtlas ??= leafAtlas(), vertexColors: true, alphaTest: .42, side: THREE.DoubleSide, roughness: .65 }), mesh = new THREE.Mesh(g, material); mesh.name = 'Leaves'; scene.add(mesh);
   }
 
-  render() { this.tracer.renderSample(); }
-  moved() { if (this.scene) this.tracer.updateCamera(); }
-  get samples() { this.tracer.getSampleCountsAsync().then(c => { this.count = c; }).catch(() => {}); return this.count?.avg ?? 0; }
+  // Restart accumulation for the current camera at the given pixel size.
+  restart(width, height) { this.epoch++; this.count = null; this.pending = false; this.tracer.setSize(width, height); this.tracer.updateCamera(); }
+
+  render() {
+    this.tracer.renderSample();
+    if (this.pending || this.complete) return;
+    const epoch = this.epoch; this.pending = true;
+    this.tracer.getSampleCountsAsync().then(count => { if (epoch === this.epoch) this.count = { min: count.min, avg: count.avg }; }).catch(() => {}).finally(() => { if (epoch === this.epoch) this.pending = false; });
+  }
+
+  get complete() { return this.denoiser.complete || !!this.undenoised && this.sampled; }
+  get target() { return this.tracer.maxSamples; }
+  get samples() { return this.count?.avg ?? 0; }
+  get visible() { return (this.count?.min ?? 0) >= 1; }
+  get sampled() { return (this.count?.min ?? 0) >= this.target; }
+}
+
+// The exploded view opens each storey's south wall; same bounds as pavilionMaterial.
+function cutaway(index, { attributes: { position: p, _part: part } }) {
+  const walls = { 0: [1.5, 3.9, 1.9], 1: [4.4, 6.35, 1.9], 3: [7.95, 9.75, 1.1] }, kept = [];
+  for (let i = 0; i < index.length; i += 3) {
+    const [a, b, c] = index.subarray(i, i + 3), wall = walls[Math.round(part.getX(a) * 255 / 32)];
+    const y = (p.getY(a) + p.getY(b) + p.getY(c)) / 3, z = (p.getZ(a) + p.getZ(b) + p.getZ(c)) / 3;
+    if (!(wall && y > wall[0] && y < wall[1] && z > wall[2])) kept.push(a, b, c);
+  }
+  return Uint32Array.from(kept);
 }
 
 function goldTexture(size = 512) {

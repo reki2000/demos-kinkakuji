@@ -17,6 +17,7 @@
   <div id="loading" role="status"><span class="loading-symbol">金</span><p id="loading-text">金閣寺を読み込んでいます</p><div class="loading-track"><i id="loading-bar"></i></div></div>
   <p id="caption" aria-live="polite"></p>
   <div class="controls-panel" id="panel">
+    <div id="trace" hidden><div class="trace-line"><span id="trace-text"></span><span id="trace-hint"></span></div><div id="trace-track" role="progressbar" aria-label="レイトレの進捗" aria-valuemin="0" aria-valuemax="100"><i id="trace-bar"></i></div></div>
     <nav id="camera-presets" aria-label="視点の切り替え"></nav>
     <div class="world-row">
       <label class="dial"><span>季節</span><input id="season" type="range" min="0" max="3.999" step="0.01" aria-label="季節"><output id="season-label"></output></label>
@@ -24,8 +25,8 @@
       <div class="segmented" id="weather" role="group" aria-label="天候"></div>
     </div>
     <div class="controls-row">
-      <label class="quality-label" for="quality">描画</label><select id="quality" disabled><option value="realtime">リアルタイム</option><option value="hybrid">レイトレ反射</option><option value="light">軽量</option><option value="pathtrace">高画質 · 静止時に精細化</option></select>
-      <div class="actions"><button id="film" type="button" disabled>上映</button><button id="build" type="button" disabled>組み上げ</button><button id="explode" type="button" aria-pressed="false" disabled>分解</button><button id="illumination" type="button" aria-pressed="false" disabled>灯り</button><button id="sound" type="button" aria-pressed="false" disabled>音</button></div>
+      <label class="quality-label" for="quality">描画</label><select id="quality" disabled><option value="realtime">リアルタイム</option><option value="hybrid">リアルタイム＋金箔の映り込み</option><option value="light">軽量</option></select>
+      <div class="actions"><button id="raytrace" type="button" disabled>レイトレ</button><button id="film" type="button" disabled>上映</button><button id="build" type="button" disabled>組み上げ</button><button id="explode" type="button" aria-pressed="false" disabled>分解</button><button id="illumination" type="button" aria-pressed="false" disabled>灯り</button><button id="sound" type="button" aria-pressed="false" disabled>音</button></div>
       <span id="render-status" role="status">読み込み中</span><button id="reset-view" class="text-button" disabled>視点を戻す</button>
     </div>
   </div>

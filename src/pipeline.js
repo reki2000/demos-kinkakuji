@@ -80,16 +80,17 @@ export class Pipeline {
 
   render(mode) { (mode === 'light' ? this.light : grade.aperture.value > .01 ? this.film : this.full).render(); }
   // Path-traced frames share the same grade as the rasterized ones.
-  develop(draw) {
-    const { renderer } = this, size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  develop(draw, width, height) {
+    const { renderer } = this;
     if (!this.still) {
-      this.stillTarget = new THREE.RenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false });
+      this.stillTarget = new THREE.RenderTarget(width, height, { type: THREE.HalfFloatType, depthBuffer: false });
       this.still = new THREE.RenderPipeline(renderer); this.still.outputColorTransform = false;
       this.still.outputNode = finish(vec4(texture(this.stillTarget.texture).rgb.max(0).min(48), 1));
     }
-    this.stillTarget.setSize(size.x, size.y);
-    renderer.setRenderTarget(this.stillTarget); draw(); renderer.setRenderTarget(null); this.still.render();
+    this.stillTarget.setSize(width, height);
+    renderer.setRenderTarget(this.stillTarget); draw(); renderer.setRenderTarget(null);
   }
+  present() { this.still.render(); }
 
   dispose() { this.full.dispose(); this.film.dispose(); this.light.dispose(); }
 }
