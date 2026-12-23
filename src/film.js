@@ -7,12 +7,12 @@ const ease = t => t * t * (3 - 2 * t), v = (...a) => new THREE.Vector3(...a);
 
 // Each shot moves between two framings; `focus` switches on depth of field.
 const SHOTS = [
-  { to: 16, from: [v(26, .55, 46), v(0, 3.2, 0)], end: [v(35, 1.0, 62), v(0, 4.4, 0)], fov: 25, caption: '応永四年　北山殿' },
-  { to: 27, from: [v(3.52, 9.10, 4.55), v(3.29, 9.20, 3.29)], end: [v(3.86, 9.22, 4.02), v(3.29, 9.20, 3.29)], fov: 32, aperture: 1.1, caption: '風鐸' },
-  { to: 41, from: [v(1.2, 2.3, 13.6), v(.6, 6.1, 5.2)], end: [v(-2.6, 2.7, 12.4), v(-.4, 6.3, 5.2)], fov: 30, aperture: .4, caption: '軒裏に映る水' },
-  { to: 51, from: [v(3.1, 11.5, 2.2), v(0, 12.0, -.25)], end: [v(2.7, 12.25, -2.6), v(0, 12.05, -.25)], fov: 23, aperture: .8, caption: '鳳凰' },
-  { to: 79, from: [v(-24, 2.0, 60), v(0, 4.2, 0)], end: [v(44, 3.4, 58), v(0, 4.2, 0)], fov: 23, caption: '春夏秋冬' },
-  { to: 90, from: [v(33, 1.2, 60), v(0, 3.9, 0)], end: [v(41.9, 1.7, 79.6), v(0, 3.3, 0)], fov: 21, caption: '鏡湖' },
+  { to: 16, from: [v(26, .55, 46), v(0, 3.2, 0)], end: [v(35, 1.0, 62), v(0, 4.4, 0)], fov: 25, caption: ['応永四年　北山殿', 'Kitayama Villa, 1397'] },
+  { to: 27, from: [v(3.52, 9.10, 4.55), v(3.29, 9.20, 3.29)], end: [v(3.86, 9.22, 4.02), v(3.29, 9.20, 3.29)], fov: 32, aperture: 1.1, caption: ['風鐸', 'Wind bell'] },
+  { to: 41, from: [v(1.2, 2.3, 13.6), v(.6, 6.1, 5.2)], end: [v(-2.6, 2.7, 12.4), v(-.4, 6.3, 5.2)], fov: 30, aperture: .4, caption: ['軒裏に映る水', 'Water light beneath the eaves'] },
+  { to: 51, from: [v(3.1, 11.5, 2.2), v(0, 12.0, -.25)], end: [v(2.7, 12.25, -2.6), v(0, 12.05, -.25)], fov: 23, aperture: .8, caption: ['鳳凰', 'The phoenix'] },
+  { to: 79, from: [v(-24, 2.0, 60), v(0, 4.2, 0)], end: [v(44, 3.4, 58), v(0, 4.2, 0)], fov: 23, caption: ['春夏秋冬', 'Four seasons'] },
+  { to: 90, from: [v(33, 1.2, 60), v(0, 3.9, 0)], end: [v(41.9, 1.7, 79.6), v(0, 3.3, 0)], fov: 21, caption: ['鏡湖', 'The mirror pond'] },
 ];
 
 const KEYS = {
@@ -56,6 +56,6 @@ export class Film {
     // Dip to black between shots, and longer at the ends.
     const edge = Math.min((t - begin) / (index ? .5 : 1.8), (shot.to - t) / (index === SHOTS.length - 1 ? 2.2 : .5));
     grade.fade.value = ease(THREE.MathUtils.clamp(edge, 0, 1));
-    return { changed, index, caption: k > .06 && k < .55 ? shot.caption : '' };
+    return { changed, index, caption: k > .06 && k < .55 ? shot.caption : null };
   }
 }

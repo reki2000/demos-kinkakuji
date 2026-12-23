@@ -21,6 +21,7 @@ async def main():
         await page.goto(url, wait_until='domcontentloaded'); await context.set_offline(True)
         await page.wait_for_function('window.__kinkakuji?.ready && !document.querySelector("#film").disabled')
         def passed(name, value=True): checks[name] = bool(value); print(name, bool(value), flush=True)
+        passed('bilingual_labels_and_gpu', await page.evaluate('''[...document.querySelectorAll(".controls-panel button")].every(b => b.querySelector("[lang=ja]")?.textContent && b.querySelector("[lang=en]")?.textContent) && document.getElementById("gpu").textContent.includes(" · ")'''))
         passed('offline_start'); state = lambda: page.evaluate('window.__kinkakuji')
         if 'trace' not in sys.argv[1:]:
             await page.screenshot(path=str(OUT / 'interface.png'), timeout=280000)

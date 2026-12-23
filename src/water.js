@@ -34,7 +34,7 @@ export function createWater(geometry, islands, { resolution, raining = true }) {
   const shore = texture(shoreMap(islands), p.sub(vec2(...CENTER)).div(EXTENT).add(.5)).r.mul(10);
 
   const slope = Fn(() => {
-    const t = U.time, turned = (angle) => vec2(p.x.mul(Math.cos(angle)).sub(p.y.mul(Math.sin(angle))), p.x.mul(Math.sin(angle)).add(p.y.mul(Math.cos(angle)))), breeze = noise(p.mul(.013).add(vec2(t.mul(.004), t.mul(.0017)))).r;
+    const t = U.flow, rain = U.time.mul(.95), turned = (angle) => vec2(p.x.mul(Math.cos(angle)).sub(p.y.mul(Math.sin(angle))), p.x.mul(Math.sin(angle)).add(p.y.mul(Math.cos(angle)))), breeze = noise(p.mul(.013).add(vec2(t.mul(.004), t.mul(.0017)))).r;
     // Wind crosses the pond in patches, leaving mirror-still lanes between them.
     const patchy = smoothstep(.40, .68, breeze).mul(U.wind).mul(1.5).add(.09);
     const a = noise(turned(.62).mul(.097).add(vec2(t.mul(.0125), t.mul(.007)))).rg, b = noise(turned(-1.05).mul(.31).sub(vec2(t.mul(.017), t.mul(-.011)))).gr, c = noise(turned(2.2).mul(.83).add(vec2(t.mul(-.031), t.mul(.026)))).rg;
@@ -42,8 +42,8 @@ export function createWater(geometry, islands, { resolution, raining = true }) {
     const lap = sin(shore.mul(7.5).add(t.mul(1.1))).mul(exp(shore.mul(-1.6))).mul(.006);
     const total = chop.add(vec2(lap)).toVar();
     if (raining) If(U.rain.greaterThan(.001), () => { for (let i = 0; i < 3; i++) {
-      const scale = [1.35, 2.1, 3.3][i], grid = p.mul(scale).add(i * 17.3), cell = floor(grid), h = hash3(cell.add(floor(t.mul(.95).add(hash2(cell)))).add(i * 5));
-      const age = fract(t.mul(.95).add(hash2(cell))), d = fract(grid).sub(h.xy.mul(.6).add(.2)), r = length(d);
+      const scale = [1.35, 2.1, 3.3][i], grid = p.mul(scale).add(i * 17.3), cell = floor(grid), h = hash3(cell.add(floor(rain.add(hash2(cell)))).add(i * 5));
+      const age = fract(rain.add(hash2(cell))), d = fract(grid).sub(h.xy.mul(.6).add(.2)), r = length(d);
       const ring = sin(r.sub(age.mul(.48)).mul(46)).mul(exp(r.sub(age.mul(.48)).abs().mul(-24))).mul(age.oneMinus());
       total.addAssign(d.div(max(r, .02)).mul(ring).mul(.10).mul(step(h.z, U.rain)));
     } });

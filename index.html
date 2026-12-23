@@ -4,33 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#142220">
-  <title>金閣寺 — 四季と光</title>
+  <title>金閣寺 Kinkaku-ji — 四季と光 Seasons and Light</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ccab59' d='M3 19L16 12l13 7H3zm4 3h18v7H7zM7 10l9-6 9 6H7zm4 2h10v4H11z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main id="viewer" aria-label="金閣寺の3Dビュー"></main>
+  <main id="viewer" aria-label="金閣寺の3Dビュー / 3D view of Kinkaku-ji"></main>
   <header class="masthead">
-    <div class="identity"><span class="eyebrow">KYOTO · ROKUON-JI</span><h1>金閣寺</h1><p>四季と光で巡る、金色の楼閣。</p></div>
-    <button class="icon-button" id="save-image" title="現在の画像を保存" aria-label="現在の画像を保存" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/></svg></button>
+    <div class="identity"><span class="eyebrow">KINKAKU-JI · KYOTO</span><h1>金閣寺</h1><p>四季と光で巡る、金色の楼閣。<br><span lang="en">The Golden Pavilion through seasons and light.</span></p></div>
+    <button class="icon-button" id="save-image" title="現在の画像を保存 / Save image" aria-label="現在の画像を保存 / Save image" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/></svg></button>
   </header>
-  <div id="loading" role="status"><span class="loading-symbol">金</span><p id="loading-text">金閣寺を読み込んでいます</p><div class="loading-track"><i id="loading-bar"></i></div></div>
+  <div id="loading" role="status"><span class="loading-symbol">金</span><p id="loading-text" class="bi"><span lang="ja">金閣寺を読み込んでいます</span><small lang="en">Loading Kinkaku-ji</small></p><div class="loading-track"><i id="loading-bar"></i></div></div>
   <p id="caption" aria-live="polite"></p>
   <div class="controls-panel" id="panel">
-    <div id="trace" hidden><div class="trace-line"><span id="trace-text"></span><span id="trace-hint"></span></div><div id="trace-track" role="progressbar" aria-label="レイトレの進捗" aria-valuemin="0" aria-valuemax="100"><i id="trace-bar"></i></div></div>
-    <nav id="camera-presets" aria-label="視点の切り替え"></nav>
+    <div id="trace" hidden><div class="trace-line"><span id="trace-text"></span><span id="trace-hint"></span></div><div id="trace-track" role="progressbar" aria-label="レイトレの進捗 / Ray tracing progress" aria-valuemin="0" aria-valuemax="100"><i id="trace-bar"></i></div></div>
+    <nav id="camera-presets" aria-label="視点の切り替え / Viewpoints"></nav>
     <div class="world-row">
-      <label class="dial"><span>季節</span><input id="season" type="range" min="0" max="3.999" step="0.01" aria-label="季節"><output id="season-label"></output></label>
-      <label class="dial"><span>時刻</span><input id="hour" type="range" min="4" max="21" step="0.05" aria-label="時刻"><output id="hour-label"></output></label>
-      <div class="segmented" id="weather" role="group" aria-label="天候"></div>
+      <label class="dial"><span class="bi"><span lang="ja">季節</span><small lang="en">Season</small></span><input id="season" type="range" min="0" max="3.999" step="0.01" aria-label="季節 / Season"><output id="season-label"></output></label>
+      <label class="dial"><span class="bi"><span lang="ja">時刻</span><small lang="en">Time</small></span><input id="hour" type="range" min="4" max="21" step="0.05" aria-label="時刻 / Time"><output id="hour-label"></output></label>
+      <div class="segmented" id="weather" role="group" aria-label="天候 / Weather"></div>
     </div>
     <div class="controls-row">
-      <label class="quality-label" for="quality">描画</label><select id="quality" disabled><option value="realtime">リアルタイム</option><option value="hybrid">リアルタイム＋金箔の映り込み</option><option value="light">軽量</option></select>
-      <div class="actions"><button id="raytrace" type="button" disabled>レイトレ</button><button id="film" type="button" disabled>上映</button><button id="build" type="button" disabled>組み上げ</button><button id="explode" type="button" aria-pressed="false" disabled>分解</button><button id="illumination" type="button" aria-pressed="false" disabled>灯り</button><button id="sound" type="button" aria-pressed="false" disabled>音</button></div>
-      <span id="render-status" role="status">読み込み中</span><button id="reset-view" class="text-button" disabled>視点を戻す</button>
+      <label class="quality-label bi" for="quality"><span lang="ja">描画</span><small lang="en">Render</small></label><select id="quality" disabled><option value="realtime">リアルタイム / Realtime</option><option value="hybrid">＋金箔の映り込み / + Gold reflections</option><option value="light">軽量 / Light</option></select>
+      <div class="actions"><button id="raytrace" type="button" disabled><span lang="ja">レイトレ</span><small lang="en">Ray trace</small></button><button id="film" type="button" disabled><span lang="ja">上映</span><small lang="en">Film</small></button><button id="build" type="button" disabled><span lang="ja">組み上げ</span><small lang="en">Assemble</small></button><button id="explode" type="button" aria-pressed="false" disabled><span lang="ja">分解</span><small lang="en">Explode</small></button><button id="illumination" type="button" aria-pressed="false" disabled><span lang="ja">灯り</span><small lang="en">Lights</small></button><button id="sound" type="button" aria-pressed="false" disabled><span lang="ja">音</span><small lang="en">Sound</small></button></div>
+      <span id="render-status" role="status">読み込み中 / Loading</span><button id="reset-view" class="text-button" disabled><span lang="ja">視点を戻す</span><small lang="en">Reset view</small></button>
     </div>
   </div>
-  <footer><span>ドラッグで回転 · ホイールで拡大 · 2本指で移動</span><span class="footer-note">KINKAKU-JI / WEBGPU</span></footer>
+  <footer><span class="bi"><span lang="ja">ドラッグで回転 · ホイールで拡大 · 2本指で移動</span><small lang="en">Drag to orbit · Scroll to zoom · Two fingers to pan</small></span><span class="footer-note">KINKAKU-JI / <span id="gpu">WEBGPU</span></span></footer>
   <div id="error" role="alert" hidden></div>
   <script src="app.js" defer></script>
 </body>

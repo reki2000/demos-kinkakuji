@@ -11,7 +11,7 @@ export const skyRadiance = Fn(([direction]) => {
   const base = mix(U.horizon, U.zenith, smoothstep(0, 1, pow(y, .46)));
   const low = exp(y.mul(-5.5));
   const glow = U.glow.mul(pow(around, 5).mul(low).mul(.55).add(pow(around, 48).mul(.7)));
-  const plane = d.xz.div(d.y.add(.16)), drift = U.time.mul(.0011);
+  const plane = d.xz.div(d.y.add(.16)), drift = U.flow.mul(.0011);
   const cloudShape = noiseLevel(plane.mul(.085).add(vec2(drift, drift.mul(.4)))).r.mul(.7).add(noiseLevel(plane.mul(.31).sub(drift)).g.mul(.38));
   const cover = smoothstep(mix(.60, .38, U.overcast), .82, cloudShape).mul(smoothstep(.015, .16, d.y)).mul(mix(.62, .5, U.overcast));
   const lit = mix(U.horizon, vec3(1), .28).mul(dot(U.horizon, vec3(.33)).mul(1.25)).add(U.glow.mul(pow(around, 3).mul(.5)));
@@ -34,7 +34,7 @@ export const fogAmount = Fn(() => {
   const h = float(1.15), from = cameraPosition.y.add(.1), to = positionWorld.y.add(.1);
   const delta = to.sub(from), a = exp(max(from, 0).div(h).negate()), b = exp(max(to, 0).div(h).negate());
   const layer = delta.abs().lessThan(.02).select(a, a.sub(b).mul(h).div(delta.abs().lessThan(.02).select(float(.02), delta)));
-  const wisps = noiseLevel(positionWorld.xz.mul(.011).add(vec2(U.time.mul(.0021), U.time.mul(.0012)))).r;
+  const wisps = noiseLevel(positionWorld.xz.mul(.011).add(vec2(U.flow.mul(.0021), U.flow.mul(.0012)))).r;
   const pond = layer.abs().mul(distance).mul(U.mist).mul(U.mist).mul(.0145).mul(smoothstep(.28, .72, wisps).mul(1.5).add(.25));
   return exp(haze.add(pond).negate()).oneMinus();
 })();

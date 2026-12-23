@@ -6,7 +6,7 @@ import { POND } from './state.js';
 import { barkMaterial, groundMaterial, hillMaterial, stoneMaterial } from './materials.js';
 import { CEDAR, EVERGREEN, Grove, MAPLE, SAKURA } from './vegetation.js';
 
-export const gardenCamera = { id: 'garden', label: '庭園', position: [64, 22, 95], target: [-3, 1.5, 18], fov: 41 };
+export const gardenCamera = { id: 'garden', label: '庭園', en: 'Garden', position: [64, 22, 95], target: [-3, 1.5, 18], fov: 41 };
 // Centre, radii and height. Ashihara-jima is the largest; the rest are rock islets.
 export const ISLANDS = [[19, 13, 5.5, 3.5, 1.25], [-13, 15, 2.2, 1.5, .65], [-22, 38, 4.6, 2.8, .88]];
 

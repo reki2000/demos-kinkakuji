@@ -249,9 +249,9 @@ function cutaway(index, { attributes: { position: p, _part: part } }) {
 }
 
 function goldTexture(size = 512) {
-  const random = randomGenerator(24), data = new Uint8Array(size * size * 4), cells = Array.from({ length: 64 }, () => random(.80, 1)), cell = size / 8;
+  const random = randomGenerator(24), data = new Uint8Array(size * size * 4), cells = Array.from({ length: 64 }, () => random(.93, .96)), cell = size / 8;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const fx = x % cell / cell, fy = y % cell / cell, edge = Math.min(fx, 1 - fx, fy, 1 - fy), v = cells[Math.floor(y / cell) * 8 + Math.floor(x / cell)] * (Math.abs(edge - .058) < .012 ? .78 : 1) * random(.96, 1);
+    const fx = x % cell / cell, fy = y % cell / cell, edge = Math.min(fx, 1 - fx, fy, 1 - fy), v = cells[Math.floor(y / cell) * 8 + Math.floor(x / cell)] * (Math.abs(edge - .058) < .012 ? .97 : 1) * random(.96, 1);
     const i = (y * size + x) * 4; data[i] = data[i + 1] = data[i + 2] = Math.round(255 * v ** .4545); data[i + 3] = 255;
   }
   const map = new THREE.DataTexture(data, size, size); map.colorSpace = THREE.SRGBColorSpace; map.wrapS = map.wrapT = THREE.RepeatWrapping; map.minFilter = map.magFilter = THREE.LinearFilter; map.needsUpdate = true; return map;
