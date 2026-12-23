@@ -26,17 +26,20 @@ function worldGeometry(mesh) {
   return geometry;
 }
 
-// Each wind bell swings about its hook: one pivot per eave corner.
-function addPivots(geometry) {
-  const p = geometry.attributes.position, corners = new Map(), key = i => `${p.getX(i) > 0}${p.getZ(i) > 0}${p.getY(i) > 7.8}`;
-  for (let i = 0; i < p.count; i++) {
-    const c = corners.get(key(i)) ?? corners.set(key(i), { x: 0, z: 0, n: 0, top: -Infinity }).get(key(i));
+// Each wind bell swings about its hook: one pivot per eave corner, shared by the
+// meshes that make up a bell so that its parts stay together.
+function addPivots(geometries) {
+  const corners = new Map(), key = (p, i) => `${p.getX(i) > 0}${p.getZ(i) > 0}${p.getY(i) > 7.8}`;
+  for (const { attributes: { position: p } } of geometries) for (let i = 0; i < p.count; i++) {
+    const c = corners.get(key(p, i)) ?? corners.set(key(p, i), { x: 0, z: 0, n: 0, top: -Infinity }).get(key(p, i));
     c.x += p.getX(i); c.z += p.getZ(i); c.n++; c.top = Math.max(c.top, p.getY(i));
   }
   let id = 0; for (const c of corners.values()) c.phase = id++ * 1.37;
-  const pivot = new Float32Array(p.count * 4);
-  for (let i = 0; i < p.count; i++) { const c = corners.get(key(i)); pivot.set([c.x / c.n, c.top, c.z / c.n, c.phase], i * 4); }
-  geometry.setAttribute('pivot', new THREE.BufferAttribute(pivot, 4));
+  for (const geometry of geometries) {
+    const p = geometry.attributes.position, pivot = new Float32Array(p.count * 4);
+    for (let i = 0; i < p.count; i++) { const c = corners.get(key(p, i)); pivot.set([c.x / c.n, c.top, c.z / c.n, c.phase], i * 4); }
+    geometry.setAttribute('pivot', new THREE.BufferAttribute(pivot, 4));
+  }
 }
 
 export async function loadPavilion(buffer, environment, { lod = false } = {}) {
@@ -44,7 +47,7 @@ export async function loadPavilion(buffer, environment, { lod = false } = {}) {
   const { scene } = await loader.parseAsync(buffer, ''); scene.updateMatrixWorld(true);
   const group = new THREE.Group(), gardens = { garden: new THREE.Group(), rearGarden: new THREE.Group() }, bark = barkMaterial();
   group.name = lod ? 'Pavilion LOD' : 'Pavilion';
-  const meshes = []; scene.traverse(o => { if (o.isMesh) meshes.push(o); });
+  const meshes = [], bells = []; scene.traverse(o => { if (o.isMesh) meshes.push(o); });
   for (const mesh of meshes) {
     const category = /^(rearGarden|garden)/.exec(mesh.name)?.[1], geometry = worldGeometry(mesh), name = mesh.material.name;
     if (category) {
@@ -57,11 +60,12 @@ export async function loadPavilion(buffer, environment, { lod = false } = {}) {
       continue;
     }
     const bell = /^Wind bell/.test(name);
-    if (bell) addPivots(geometry);
+    if (bell) bells.push(geometry);
     const result = new THREE.Mesh(geometry, pavilionMaterial(mesh.material, environment, { bell }));
     result.name = mesh.name; result.castShadow = lod; result.receiveShadow = true; result.userData.bell = bell;
     result.layers.set(lod ? LAYER_LOD : LAYER_FULL); group.add(result);
   }
+  addPivots(bells);
   return { group, gardens };
 }
 

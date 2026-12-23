@@ -1,4 +1,4 @@
-import { world, U } from './state.js';
+import { FLOW, world, U } from './state.js';
 import { Music, chooseMood } from './music.js';
 
 // Everything is synthesized: wind, water, rain, seasonal animals, wind bells and
@@ -54,7 +54,7 @@ export class Sound {
   update({ view, film = null }) {
     if (!this.enabled) return;
     this.music.update(this.context.currentTime, { mood: chooseMood(world, U.night.value), view, film });
-    const t = this.context.currentTime, set = (node, value) => node.gain.gain.setTargetAtTime(value, t, .4), gust = .55 + .45 * Math.sin(world.time * .43) * Math.sin(world.time * .17);
+    const t = this.context.currentTime, set = (node, value) => node.gain.gain.setTargetAtTime(value, t, .4), gust = .55 + .45 * Math.sin(world.time * FLOW * .43) * Math.sin(world.time * FLOW * .17);
     set(this.wind, (.04 + world.wind * .34 * gust)); this.wind.filter.frequency.setTargetAtTime(260 + world.wind * gust * 620, t, .5);
     set(this.water, .055 * (1 - world.snow * .5)); set(this.rain, world.rainfall * .42);
     const every = (name, seconds, action) => { if (!(this.next[name] > t)) { if (name in this.next) action(); this.next[name] = t + seconds * (.55 + Math.random() * .9); } };

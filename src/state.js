@@ -4,6 +4,7 @@ import * as THREE from 'three/webgpu';
 import { uniform } from 'three/tsl';
 
 export const POND = -0.115;
+export const FLOW = .4;
 export const LAYER_FULL = 1, LAYER_LOD = 2, LAYER_FX = 3;
 // Leaves are culled separately for each of the passes that draw them.
 export const LAYER_VIEW = 4, LAYER_MIRROR = 5, LAYER_SHADOW = 6;
@@ -17,15 +18,16 @@ export const world = {
 };
 
 export const WEATHER = {
-  clear: { label: '晴', overcast: 0, snowfall: 0, rainfall: 0, mist: .07, wind: .35 },
-  snow: { label: '雪', overcast: .72, snowfall: 1, rainfall: 0, mist: .5, wind: .3 },
-  rain: { label: '雨', overcast: .85, snowfall: 0, rainfall: 1, mist: .36, wind: .6 },
-  mist: { label: '霧', overcast: .3, snowfall: 0, rainfall: 0, mist: 1, wind: .1 },
+  clear: { label: '晴', en: 'Clear', overcast: 0, snowfall: 0, rainfall: 0, mist: .07, wind: .35 },
+  snow: { label: '雪', en: 'Snow', overcast: .72, snowfall: 1, rainfall: 0, mist: .5, wind: .3 },
+  rain: { label: '雨', en: 'Rain', overcast: .85, snowfall: 0, rainfall: 1, mist: .36, wind: .6 },
+  mist: { label: '霧', en: 'Mist', overcast: .3, snowfall: 0, rainfall: 0, mist: 1, wind: .1 },
 };
 
 const color = () => uniform(new THREE.Color(0, 0, 0));
 export const U = {
-  time: uniform(0), wind: uniform(.3), snow: uniform(0), wet: uniform(0), rain: uniform(0), snowfall: uniform(0), mist: uniform(0),
+  // `flow` paces wind and water; `time` paces everything that falls.
+  time: uniform(0), flow: uniform(0), wind: uniform(.3), snow: uniform(0), wet: uniform(0), rain: uniform(0), snowfall: uniform(0), mist: uniform(0),
   overcast: uniform(0), night: uniform(0), build: uniform(1), lift: uniform(new THREE.Vector4()), illumination: uniform(0), hybrid: uniform(0), cutaway: uniform(0),
   sunDirection: uniform(new THREE.Vector3(0, 1, 0)), lightDirection: uniform(new THREE.Vector3(0, 1, 0)),
   sunDisc: color(), lightColor: color(), zenith: color(), horizon: color(), glow: color(), ambient: color(),
@@ -71,7 +73,7 @@ const moon = new THREE.Vector3(.52, .62, .58).normalize();
 export function updateWorld(delta = 0) {
   const s = world.season;
   world.time += delta;
-  U.time.value = world.time;
+  U.time.value = world.time; U.flow.value = world.time * FLOW;
   const sun = solarDirection(s, world.hour, U.sunDirection.value);
   const elevation = THREE.MathUtils.radToDeg(Math.asin(sun.y));
   const night = smoothstep(-elevation, 2, 11), grey = world.overcast;

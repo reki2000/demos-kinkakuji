@@ -292,9 +292,9 @@ export function createLeaves(renderer, grove, { shadows = true } = {}) {
       const size = A.w.mul(amount).mul(survives).div(sqrt(keep));
       const corner = positionGeometry.xy.mul(size), local = vec3(corner.x, corner.y, positionGeometry.x.abs().mul(size).mul(-.22));
       const height = smoothstep(0, 11, A.y), phase = A.x.mul(.21).add(A.z.mul(.17));
-      const gust = noiseLevel(A.xz.mul(.0085).add(vec2(U.time.mul(-.021), U.time.mul(.008)))).r.sub(.25).mul(2);
-      const swing = sin(U.time.mul(1.15).add(phase)).mul(.55).add(sin(U.time.mul(2.7).add(phase.mul(2.3))).mul(.2)).add(.5).mul(gust).mul(height).mul(U.wind).mul(.32);
-      const flutter = sin(U.time.mul(6.1).add(random.mul(60))).mul(positionGeometry.y).mul(size).mul(U.wind).mul(gust).mul(.09);
+      const gust = noiseLevel(A.xz.mul(.0085).add(vec2(U.flow.mul(-.021), U.flow.mul(.008)))).r.sub(.25).mul(2);
+      const swing = sin(U.flow.mul(1.15).add(phase)).mul(.55).add(sin(U.flow.mul(2.7).add(phase.mul(2.3))).mul(.2)).add(.5).mul(gust).mul(height).mul(U.wind).mul(.32);
+      const flutter = sin(U.flow.mul(6.1).add(random.mul(60))).mul(positionGeometry.y).mul(size).mul(U.wind).mul(gust).mul(.09);
       const burden = U.snow.mul(positionGeometry.y).mul(size).mul(-.12);
       return A.xyz.add(rotate(q, local)).add(vec3(swing, burden.sub(swing.abs().mul(.1)), swing.mul(.45))).add(vec3(flutter, flutter.mul(.6), flutter.negate()));
     })();

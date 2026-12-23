@@ -12,8 +12,8 @@ const part = attribute('_part', 'vec4'), light = attribute('_light', 'vec4');
 const P = positionGeometry, N = normalize(varying(normalGeometry));
 
 export const swayAngle = phase => {
-  const gust = sin(U.time.mul(.43).add(phase)).mul(.5).add(.5).mul(sin(U.time.mul(.17).add(phase.mul(1.7))).mul(.5).add(.5));
-  return sin(U.time.mul(2.35).add(phase.mul(3.1))).mul(gust.mul(.8).add(.12)).mul(U.wind).mul(.42);
+  const gust = sin(U.flow.mul(.43).add(phase)).mul(.5).add(.5).mul(sin(U.flow.mul(.17).add(phase.mul(1.7))).mul(.5).add(.5));
+  return sin(U.flow.mul(2.35).add(phase.mul(3.1))).mul(gust.mul(.8).add(.12)).mul(U.wind).mul(.42);
 };
 
 const buildingPosition = bell => Fn(() => {
@@ -32,7 +32,7 @@ const buildingPosition = bell => Fn(() => {
 })();
 
 const water = p => {
-  const a = noise(p.mul(.36).add(vec2(U.time.mul(.021), U.time.mul(.013)))).g, b = noise(p.mul(.47).sub(vec2(U.time.mul(.017), U.time.mul(-.019)))).g;
+  const a = noise(p.mul(.36).add(vec2(U.flow.mul(.021), U.flow.mul(.013)))).g, b = noise(p.mul(.47).sub(vec2(U.flow.mul(.017), U.flow.mul(-.019)))).g;
   return pow(a.sub(b).abs().mul(5.2).oneMinus().max(0), 3);
 };
 
@@ -64,18 +64,19 @@ function goldLeaf(material, tint, polish) {
   const uvLeaf = planar(P, N).div(LEAF), cell = floor(uvLeaf), f = fract(uvLeaf), h = hash3(cell);
   const width = max(fwidth(uvLeaf.x), fwidth(uvLeaf.y)), detail = smoothstep(.9, .15, width);
   const edge = min(min(f.x, f.x.oneMinus()), min(f.y, f.y.oneMinus()));
+  // Leaves differ only faintly: stronger steps read as a checkerboard.
   // Overlaps are doubly thick and read brighter; the lap line itself is darker.
   const lap = smoothstep(.075, .055, edge).mul(detail), line = smoothstep(.012, .0, edge.sub(.058).abs()).mul(detail);
   const cloudy = noise(planar(P, N).mul(1.7)).g, broad = noise(planar(P, N).mul(.21)).r;
   // Lacquer shows through pinholes and worn edges.
   const wear = smoothstep(.70, .80, noise(planar(P, N).mul(5.3)).g.add(broad.mul(.12))).mul(detail).mul(.65);
-  const gold = tint.mul(h.x.mul(.17).add(.86)).mul(cloudy.mul(.2).add(.9)).mul(lap.mul(.09).add(1)).mul(line.mul(.24).oneMinus());
+  const gold = tint.mul(h.x.mul(.03).add(.93)).mul(cloudy.mul(.2).add(.9)).mul(lap.mul(.015).add(1)).mul(line.mul(.05).oneMinus());
   const base = mix(gold, vec3(.09, .022, .012), wear);
-  const relief = max(detail, .4), tilt = h.xy.sub(.5).mul(.085).mul(relief).add(noise(planar(P, N).mul(.9)).rg.sub(.5).mul(.085).mul(relief));
+  const relief = max(detail, .4), tilt = h.xy.sub(.5).mul(.008).mul(relief).add(noise(planar(P, N).mul(.9)).rg.sub(.5).mul(.085).mul(relief));
   const t = normalize(cross(N, select(N.y.abs().greaterThan(.9), vec3(1, 0, 0), vec3(0, 1, 0)))), b = cross(N, t);
   const n = normalize(normalWorldGeometry.add(t.mul(tilt.x)).add(b.mul(tilt.y)));
   material.normalNode = transformNormalToView(n);
-  return { base, roughness: clamp(float(polish).add(h.z.sub(.5).mul(.13)).add(cloudy.sub(.5).mul(.2)).add(wear.mul(.25)), .12, .85), metalness: wear.mul(.8).oneMinus() };
+  return { base, roughness: clamp(float(polish).add(h.z.sub(.5).mul(.015)).add(cloudy.sub(.5).mul(.2)).add(wear.mul(.25)), .12, .85), metalness: wear.mul(.8).oneMinus() };
 }
 
 function grain(coordinate, tint, stretch, depth) {

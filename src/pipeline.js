@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn, clamp, diffuseColor, packNormalToRGB, dot, float, hash, If, length, max, metalness, min, mix, mrt, normalView, output, pass, perspectiveDepthToViewZ, renderOutput, reference,
-  roughness, sample, screenUV, unpackRGBToNormal, smoothstep, texture, uniform, uv, vec2, vec3, vec4, velocity,
+  roughness, sample, screenUV, unpackRGBToNormal, smoothstep, texture, textureSize, uniform, uv, vec2, vec3, vec4, velocity,
 } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
@@ -49,7 +49,17 @@ export class Pipeline {
     const normal = this.normal = sample(at => unpackRGBToNormal(normalTexture.sample(at).rgb));
     this.ao = ao(depth, normal, camera);
     this.ao.resolutionScale = .5; this.ao.radius.value = .45; this.ao.thickness.value = .8; this.ao.samples.value = 12; this.ao.scale.value = 1.1;
-    const occlusion = this.ao.getTextureNode().r;
+    // The occlusion pass repeats a 5×5 noise tile, which shows up as a fine weave. Three
+    // bilinear taps a side average exactly one tile, leaving out other depths.
+    const shade = this.ao.getTextureNode(), near = reference('near', 'float', camera), far = reference('far', 'float', camera);
+    const occlusion = Fn(() => {
+      const texel = vec2(1).div(vec2(textureSize(shade, 0))), center = this.viewZ.toVar(), reach = center.abs().mul(.02).add(.04).toVar(), sum = float(0).toVar(), total = float(0).toVar();
+      for (const [y, wy] of [[-1.5, 2], [0, 1], [1.5, 2]]) for (const [x, wx] of [[-1.5, 2], [0, 1], [1.5, 2]]) {
+        const at = screenUV.add(texel.mul(vec2(x, y))), z = perspectiveDepthToViewZ(depth.sample(at).r, near, far), weight = smoothstep(reach, 0, z.sub(center).abs()).mul(wx * wy).add(1e-4);
+        sum.addAssign(shade.sample(at).r.mul(weight)); total.addAssign(weight);
+      }
+      return sum.div(total);
+    })();
     let lit = vec4(color.rgb.mul(mix(1, occlusion, smoothstep(-110, -45, this.viewZ).mul(.6))), 1);
     if (trace) lit = trace.composite(lit, this);
     // One invalid pixel would spread through the temporal history and bloom.
