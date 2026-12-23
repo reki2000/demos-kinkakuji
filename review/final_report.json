@@ -8,6 +8,7 @@
     "season_and_hour": true,
     "weather": true,
     "sound": true,
+    "music_follows_scene": true,
     "explode": true,
     "assembly": true,
     "film_and_interrupt": true,

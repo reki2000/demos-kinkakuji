@@ -31,7 +31,7 @@ export function createGarden(foliage, { density = 1 } = {}) {
   const bankGeometry = new THREE.BufferGeometry();
   bankGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3)); bankGeometry.setIndex(indices); bankGeometry.computeVertexNormals();
   const ground = groundMaterial(), bank = new THREE.Mesh(bankGeometry, ground);
-  bank.name = 'Pond banks'; bank.receiveShadow = true; group.add(bank);
+  bank.name = 'Pond banks'; bank.renderOrder = 2; bank.receiveShadow = true; group.add(bank);
 
   const stoneShape = new THREE.IcosahedronGeometry(1, 5), stones = [], point = new THREE.Vector3();
   const stone = (x, y, z, sx, sy, sz, tone = 1) => {
@@ -142,14 +142,21 @@ export function createGarden(foliage, { density = 1 } = {}) {
   hill.computeVertexNormals();
   if (hill.attributes.normal.getY(9000) < 0) { hill.index.array.reverse(); hill.computeVertexNormals(); }
   hill.deleteAttribute('uv');
-  const hills = new THREE.Mesh(hill, hillMaterial()); hills.name = 'Hills'; group.add(hills);
+  const hills = new THREE.Mesh(hill, hillMaterial()); hills.name = 'Hills'; hills.renderOrder = 4; group.add(hills);
   // Rounded crowns give the slopes a canopy and a broken skyline.
-  const canopy = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), hillMaterial(true), 7000), m = new THREE.Matrix4(), q = new THREE.Quaternion();
-  for (let i = 0; i < canopy.count; i++) {
+  // Sectors let the ones outside the view be culled.
+  const q = new THREE.Quaternion(), sectors = Array.from({ length: 16 }, () => []), crown = new THREE.IcosahedronGeometry(1, 1), crownMaterial = hillMaterial(true);
+  for (let i = 0; i < 7000; i++) {
     const column = Math.floor(random(.40, 1.02) * 900) % 900, row = Math.floor(Math.pow(random(), .8) * 21), k = row * 901 + column, up = Math.min(k + 901, hp.count - 1), t = random(), size = random(1.5, 3.1), along = axis => hp[`get${axis}`](k) * (1 - t) + hp[`get${axis}`](up) * t;
-    canopy.setMatrixAt(i, m.compose(point.set(along('X') + random(-3, 3), along('Y') + size * .35, along('Z') + random(-3, 3)), q, new THREE.Vector3(size, size * random(.75, 1.25), size)));
+    const matrix = new THREE.Matrix4().compose(point.set(along('X') + random(-3, 3), along('Y') + size * .35, along('Z') + random(-3, 3)), q, new THREE.Vector3(size, size * random(.75, 1.25), size));
+    sectors[Math.floor(column / 900 * 16)].push([i, matrix]);
   }
-  canopy.name = 'Hill canopy'; canopy.frustumCulled = false; group.add(canopy);
+  for (const trees of sectors) if (trees.length) {
+    const shape = crown.clone(), canopy = new THREE.InstancedMesh(shape, crownMaterial, trees.length);
+    shape.setAttribute('tree', new THREE.InstancedBufferAttribute(Float32Array.from(trees, ([i]) => i), 1));
+    trees.forEach(([, matrix], i) => canopy.setMatrixAt(i, matrix)); canopy.computeBoundingSphere();
+    canopy.name = 'Hill canopy'; canopy.renderOrder = 4; group.add(canopy);
+  }
 
   return { group, grove, waterGeometry, wood, northWood, ground, bark, hills, stones: stoneMesh };
 }

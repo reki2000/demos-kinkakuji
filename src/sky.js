@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, clamp, dot, exp, float, floor, fract, max, mix, normalize, positionWorld, cameraPosition, pow, smoothstep, vec2, vec3, normalWorldGeometry, uv, cos, sin, step } from 'three/tsl';
+import { Fn, cameraProjectionMatrix, clamp, dot, exp, float, floor, fract, max, mix, normalize, modelViewMatrix, positionLocal, positionWorld, cameraPosition, pow, smoothstep, vec2, vec3, vec4, normalWorldGeometry, uv, cos, sin, step } from 'three/tsl';
 import { U } from './state.js';
 import { hash2, noiseLevel } from './noise.js';
 
@@ -42,8 +42,10 @@ export const fogAmount = Fn(() => {
 export function createSky() {
   const material = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false });
   material.colorNode = skyRadiance(positionWorld.sub(cameraPosition));
+  // Drawn last at the far plane, so only uncovered pixels pay for the clouds.
+  material.vertexNode = Fn(() => { const p = cameraProjectionMatrix.mul(modelViewMatrix).mul(vec4(positionLocal, 1)); return vec4(p.xy, p.w, p.w); })();
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(420, 32, 20), material);
-  mesh.name = 'Sky'; mesh.frustumCulled = false; mesh.renderOrder = -10;
+  mesh.name = 'Sky'; mesh.frustumCulled = false; mesh.renderOrder = 5;
   mesh.onBeforeRender = (_, __, camera) => { mesh.position.setFromMatrixPosition(camera.matrixWorld); mesh.updateMatrixWorld(); };
   return mesh;
 }

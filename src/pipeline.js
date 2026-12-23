@@ -67,6 +67,12 @@ export class Pipeline {
       image = vec4(image.rgb.add(this.rays.getTextureNode().r.mul(U.lightColor).mul(grade.rays)), 1);
     }
     const overlay = this.overlay = pass(particles.scene, camera, { samples: 0 }); overlay.transparent = true;
+    // Without weather or petals in the air, one cleared frame serves them all.
+    const drawFlecks = overlay.updateBefore.bind(overlay), extent = new THREE.Vector2(); let cleared = '';
+    overlay.updateBefore = frame => {
+      const empty = particles.systems.every(s => !s.mesh.visible) && this.renderer.getDrawingBufferSize(extent).toArray().join();
+      if (empty && empty === cleared) return; cleared = empty; return drawFlecks(frame);
+    };
     const flecks = overlay.getTextureNode();
     image = vec4(image.rgb.mul(flecks.a.oneMinus()).add(flecks.rgb), 1);
     image = vec4(image.rgb.max(0).min(48), 1);

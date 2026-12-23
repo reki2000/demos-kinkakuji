@@ -1,9 +1,8 @@
 import { world, U } from './state.js';
+import { Music, chooseMood } from './music.js';
 
-// Everything is synthesized: wind, water, rain, seasonal animals, wind bells and a
-// sparse plucked-string improvisation, so the page needs no recordings.
-const SCALE = [146.83, 155.56, 196, 220, 233.08, 293.66, 311.13, 392, 440, 466.16, 587.33];
-
+// Everything is synthesized: wind, water, rain, seasonal animals, wind bells and
+// the music, so the page needs no recordings.
 export class Sound {
   constructor() { this.enabled = false; }
 
@@ -12,7 +11,11 @@ export class Sound {
     await this.context.resume(); this.enabled = true; this.master.gain.setTargetAtTime(.8, this.context.currentTime, .5);
   }
 
-  stop() { this.enabled = false; this.master?.gain.setTargetAtTime(0, this.context.currentTime, .2); }
+  stop() {
+    this.enabled = false; this.master?.gain.setTargetAtTime(0, this.context.currentTime, .2);
+    // A suspended context costs nothing while the sound is off.
+    setTimeout(() => { if (!this.enabled) this.context?.suspend(); }, 1500);
+  }
 
   #build() {
     const context = this.context = new AudioContext(), rate = context.sampleRate;
@@ -29,6 +32,7 @@ export class Sound {
       source.connect(filter).connect(gain).connect(this.master); source.start(0, Math.random() * 4); return { filter, gain };
     };
     this.wind = bed('bandpass', 380, .6); this.water = bed('lowpass', 520, .3); this.rain = bed('highpass', 2100, .2); this.next = {};
+    this.music = new Music(context, this.master, this.space, noise);
   }
 
   tone(frequency, { at = 0, attack = .003, decay = 2, gain = .05, type = 'sine', pan = 0, glide = null } = {}) {
@@ -46,26 +50,15 @@ export class Sound {
 
   temple() { [[1, 11], [1.007, 10], [2.02, 6], [2.74, 4.2], [4.1, 2]].forEach(([ratio, decay], i) => this.tone(92 * ratio, { decay, attack: .012, gain: .16 / (i + 1) })); }
 
-  // Karplus–Strong string, excited by a short noise burst.
-  pluck(frequency, gain = .22) {
-    const c = this.context, length = Math.round(c.sampleRate * 3.4), buffer = c.createBuffer(1, length, c.sampleRate), d = buffer.getChannelData(0), period = Math.round(c.sampleRate / frequency);
-    for (let i = 0; i < period; i++) d[i] = (Math.random() * 2 - 1) * (1 - Math.abs(i / period - .3) * .6);
-    for (let i = period; i < length; i++) d[i] = (d[i - period] * .5 + d[i - period + 1] * .5) * .9966;
-    const source = c.createBufferSource(), envelope = c.createGain(), pan = c.createStereoPanner(); source.buffer = buffer; envelope.gain.value = gain; pan.pan.value = Math.random() * .6 - .3;
-    source.connect(envelope).connect(pan); pan.connect(this.master); pan.connect(this.space); source.start();
-  }
-
-  update() {
+  // `view` is the current viewpoint and `film` the running shot, if any.
+  update({ view, film = null }) {
     if (!this.enabled) return;
+    this.music.update(this.context.currentTime, { mood: chooseMood(world, U.night.value), view, film });
     const t = this.context.currentTime, set = (node, value) => node.gain.gain.setTargetAtTime(value, t, .4), gust = .55 + .45 * Math.sin(world.time * .43) * Math.sin(world.time * .17);
     set(this.wind, (.04 + world.wind * .34 * gust)); this.wind.filter.frequency.setTargetAtTime(260 + world.wind * gust * 620, t, .5);
     set(this.water, .055 * (1 - world.snow * .5)); set(this.rain, world.rainfall * .42);
     const every = (name, seconds, action) => { if (!(this.next[name] > t)) { if (name in this.next) action(); this.next[name] = t + seconds * (.55 + Math.random() * .9); } };
     every('bell', 7.5 / (.25 + world.wind * 1.7), () => { this.bell(.35 + world.wind * gust); if (Math.random() < .4) this.bell(.25); });
-    every('string', 3.1, () => {
-      const i = Math.floor(Math.random() * SCALE.length); this.pluck(SCALE[i]);
-      if (Math.random() < .35) setTimeout(() => this.enabled && this.pluck(SCALE[Math.min(SCALE.length - 1, i + 2)], .13), 280 + Math.random() * 260);
-    });
     const day = U.night.value < .3 && world.rainfall < .2, s = world.season;
     // Bush warbler in spring, cicadas in summer, crickets on autumn evenings.
     if (day && s > .7 && s < 1.5) every('warbler', 9, () => { this.tone(1180, { attack: .5, decay: .35, gain: .020, pan: -.5 }); [2300, 3500, 2500].forEach((f, i) => this.tone(f, { at: .95 + i * .11, attack: .02, decay: .15, gain: .022, glide: f * [1.3, .72, 1.1][i], pan: -.5 })); });
