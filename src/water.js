@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { Fn, abs, cameraPosition, clamp, dot, exp, float, floor, fract, length, max, mix, normalize, positionWorld, pow, reflector, sin, smoothstep, step, texture, vec2, vec3 } from 'three/tsl';
-import { LAYER_LOD, POND, U } from './state.js';
+import { Fn, If, abs, cameraPosition, clamp, dot, exp, float, floor, fract, length, max, mix, normalize, positionWorld, pow, reflector, sin, smoothstep, step, texture, vec2, vec3 } from 'three/tsl';
+import { LAYER_LOD, LAYER_MIRROR, POND, U } from './state.js';
 import { hash2, hash3, noise } from './noise.js';
 import { shorePoints } from './shoreline.js';
 
@@ -41,12 +41,12 @@ export function createWater(geometry, islands, { resolution, raining = true }) {
     const chop = a.sub(.5).mul(.034).add(b.sub(.5).mul(.034)).add(c.sub(.5).mul(.021)).mul(patchy);
     const lap = sin(shore.mul(7.5).add(t.mul(1.1))).mul(exp(shore.mul(-1.6))).mul(.006);
     const total = chop.add(vec2(lap)).toVar();
-    if (raining) for (let i = 0; i < 3; i++) {
+    if (raining) If(U.rain.greaterThan(.001), () => { for (let i = 0; i < 3; i++) {
       const scale = [1.35, 2.1, 3.3][i], grid = p.mul(scale).add(i * 17.3), cell = floor(grid), h = hash3(cell.add(floor(t.mul(.95).add(hash2(cell)))).add(i * 5));
       const age = fract(t.mul(.95).add(hash2(cell))), d = fract(grid).sub(h.xy.mul(.6).add(.2)), r = length(d);
       const ring = sin(r.sub(age.mul(.48)).mul(46)).mul(exp(r.sub(age.mul(.48)).abs().mul(-24))).mul(age.oneMinus());
       total.addAssign(d.div(max(r, .02)).mul(ring).mul(.10).mul(step(h.z, U.rain)));
-    }
+    } });
     return total;
   })().toVar();
   const normal = normalize(vec3(slope.x.negate(), 1, slope.y.negate()));
@@ -69,8 +69,11 @@ export function createWater(geometry, islands, { resolution, raining = true }) {
   material.colorNode = mix(mix(body, reflected, fresnel).add(U.lightColor.mul(glint)), vec3(.64, .70, .78).mul(light.mul(1.05)), ice.mul(.8));
 
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = 'Kyōkochi pond'; mesh.rotation.x = -Math.PI / 2; mesh.position.y = POND; mesh.add(mirror.target);
+  mesh.name = 'Kyōkochi pond'; mesh.rotation.x = -Math.PI / 2; mesh.position.y = POND; mesh.add(mirror.target); mesh.renderOrder = 3;
+  // While the view rests only the wind changes the mirror, so half the frames can reuse it.
+  const reflect = mirror.reflector.updateBefore.bind(mirror.reflector), state = { hold: false };
+  mirror.reflector.updateBefore = frame => state.hold && mirror.reflector.hasOutput ? undefined : reflect(frame);
   const getVirtualCamera = mirror.reflector.getVirtualCamera.bind(mirror.reflector);
-  mirror.reflector.getVirtualCamera = camera => { const virtual = getVirtualCamera(camera); virtual.layers.set(0); virtual.layers.enable(LAYER_LOD); return virtual; };
-  return { mesh, mirror, normal };
+  mirror.reflector.getVirtualCamera = camera => { const virtual = getVirtualCamera(camera); virtual.layers.set(0); virtual.layers.enable(LAYER_LOD); virtual.layers.enable(LAYER_MIRROR); return virtual; };
+  return { mesh, mirror, normal, state };
 }

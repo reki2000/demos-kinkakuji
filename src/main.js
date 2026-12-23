@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { fog } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { LAYER_FULL, LAYER_FX, LAYER_LOD, U, WEATHER, setWeather, stepWeather, updateWorld, world } from './state.js';
+import { LAYER_FULL, LAYER_FX, LAYER_LOD, LAYER_SHADOW, LAYER_VIEW, U, WEATHER, setWeather, stepWeather, updateWorld, world } from './state.js';
 import { createSky, createSkyCapture, fogAmount, fogColor } from './sky.js';
 import { createGarden, gardenCamera, ISLANDS } from './garden.js';
 import { createLeaves } from './vegetation.js';
@@ -20,7 +20,7 @@ const mobile = matchMedia('(pointer: coarse)').matches, frozen = params.has('fra
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, innerWidth / innerHeight, .08, 700), sound = new Sound();
 let renderer, controls, pipeline, sun, probe, leaves, particles, lightParticles, water, garden, pavilion, lod, interior, reflections, stills, film, presets, weights;
 let mode = 'realtime', preset, ready = false, frame = 0, last = 0, probeKey = '', probeAt = 0, shadowKey = '', building = null, explodeTo = 0, lightTo = 0;
-let framing = 24, tracing = null, traceTimer = 0, updateLamp = () => {};
+let framing = 24, poseKey = '', tracing = null, traceTimer = 0, updateLamp = () => {};
 let scale = 1, slow = 0, fps = 0, traceError = null, capture = false, saveURL = null;
 
 function fail(error) {
@@ -98,7 +98,7 @@ function updateLight(now) {
   sun.position.copy(target).addScaledVector(d, 110);
   Object.assign(sun.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent }); sun.shadow.camera.updateProjectionMatrix();
   // Wind moves the canopy, so refresh periodically even when the sun is still.
-  if (key !== shadowKey || frame % (mode === 'light' ? 20 : 3) === 0) { sun.shadow.needsUpdate = true; shadowKey = key; }
+  if (key !== shadowKey || frame % (mode === 'light' ? 20 : 4) === 0) { sun.shadow.needsUpdate = true; shadowKey = key; }
   const signature = [world.season.toFixed(2), world.hour.toFixed(2), world.snow.toFixed(1), world.overcast.toFixed(1)].join();
   if (signature !== probeKey && (now - probeAt > 300 || frozen)) { probe.capture(); probeKey = signature; probeAt = now; }
   if (reflections) {
@@ -185,7 +185,7 @@ function setMode(next) {
 }
 function layers() {
   const full = pavilion && mode !== 'light';
-  camera.layers.set(0); camera.layers.enable(full ? LAYER_FULL : LAYER_LOD); if (mode === 'light') camera.layers.enable(LAYER_FX);
+  camera.layers.set(0); camera.layers.enable(LAYER_VIEW); camera.layers.enable(full ? LAYER_FULL : LAYER_LOD); if (mode === 'light') camera.layers.enable(LAYER_FX);
 }
 
 const SEASONS = ['冬', '春', '夏', '秋'];
@@ -228,7 +228,10 @@ function adapt(delta) {
 function draw(now, delta) {
   frame++; step(delta);
   if (!film.playing) controls.update();
-  camera.updateMatrixWorld(); updateLamp(); updateLight(now); leaves.update(camera);
+  camera.updateMatrixWorld(); updateLamp();
+  // Shadows refresh on even frames, so a resting mirror takes the odd ones.
+  const pose = [...camera.matrixWorld.elements, camera.fov, camera.aspect, renderer.getPixelRatio(), innerWidth, innerHeight, mode, world.season, world.hour, world.build, world.explode].join();
+  water.state.hold = pose === poseKey && frame % 2 === 0; poseKey = pose; updateLight(now); leaves.update(camera, sun);
   const active = mode === 'light' ? lightParticles : particles; active.update(camera, world);
   pipeline.render(mode === 'hybrid' ? 'realtime' : mode);
 }
@@ -236,6 +239,8 @@ function draw(now, delta) {
 function animate(now) {
   requestAnimationFrame(animate);
   if (!ready || document.hidden || capture) return;
+  // Displays above 100 Hz gain little from every refresh, so draw every other one.
+  if (now - last < 9.5) return;
   // Camera input cancels tracing from the controls' change event.
   sound.update(); if (tracing) controls.update();
   if (tracing) { last = now; try { traceFrame(); } catch (error) { failTrace(error); } report(); return; }
@@ -306,7 +311,7 @@ async function init() {
   leaves = createLeaves(renderer, garden.grove); water = createWater(garden.waterGeometry, ISLANDS, { resolution: mobile ? .35 : .5 });
   scene.add(createSky(), garden.group, lod.group, interior, leaves.mesh, water.mesh);
   sun = new THREE.DirectionalLight(0xffffff, 1); sun.castShadow = true; sun.shadow.mapSize.setScalar(mobile ? 1024 : 3072); sun.shadow.bias = -.0002; sun.shadow.normalBias = .035; sun.shadow.autoUpdate = false; sun.shadow.camera.near = 1; sun.shadow.camera.far = 230;
-  sun.shadow.camera.layers.set(0); sun.shadow.camera.layers.enable(LAYER_LOD); scene.add(sun, sun.target);
+  sun.shadow.camera.layers.set(0); sun.shadow.camera.layers.enable(LAYER_LOD); sun.shadow.camera.layers.enable(LAYER_SHADOW); scene.add(sun, sun.target);
   const lamp = new THREE.PointLight(0xffa04a, 0, 40, 1.6); lamp.position.set(5, 1.2, 14); scene.add(lamp);
   controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = .075; controls.minDistance = .15; controls.maxDistance = 130; controls.maxPolarAngle = Math.PI * .65;
   film = new Film(camera, controls); pipeline = new Pipeline(renderer, scene, camera, sun);
@@ -335,7 +340,7 @@ async function init() {
       for (let i = 0; i < count; i++) { await new Promise(requestAnimationFrame); draw(performance.now() + i * 1000, film.playing ? 0 : .016); await renderer.backend.device?.queue.onSubmittedWorkDone(); }
       if (trace) { await startTrace(); for (let i = 0; i < trace; i++) { await new Promise(requestAnimationFrame); traceFrame(); await renderer.backend.device.queue.onSubmittedWorkDone(); } }
       if (film.playing && filmTime === undefined) { film.stop(); showFilm(false); }
-      report(); return window.__kinkakuji;
+      report(); window.__kinkakuji.visible = await leaves.visible(); return window.__kinkakuji;
     };
     return;
   }

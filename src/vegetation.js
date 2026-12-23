@@ -3,7 +3,7 @@ import {
   Fn, If, abs, atomicAdd, atomicStore, attribute, cameraPosition, clamp, cross, dot, float, floor, fract, fwidth, instanceIndex, instancedBufferAttribute,
   int, max, mix, normalize, positionGeometry, select, sin, smoothstep, sqrt, step, storage, texture, transformNormalToView, uniform, uniformArray, uv, varying, vec2, vec3, vec4, frontFacing,
 } from 'three/tsl';
-import { POND, U } from './state.js';
+import { LAYER_MIRROR, LAYER_SHADOW, LAYER_VIEW, POND, U } from './state.js';
 import { hash2, noise, noiseLevel, randomGenerator } from './noise.js';
 
 export const PINE = 0, EVERGREEN = 1, MAPLE = 2, SAKURA = 3, CEDAR = 4;
@@ -241,100 +241,121 @@ export function createLeaves(renderer, grove, { shadows = true } = {}) {
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
   geometry.setIndex([0, 1, 2, 0, 2, 3]);
 
-  const rear = uniform(0), detail = uniform(1), planes = uniformArray(Array.from({ length: 8 }, () => new THREE.Vector4()), 'vec4'), eye = uniform(new THREE.Vector3());
-  let A, B, C, cull = null, reset = null, drawBuffer = null;
+  const rear = uniform(0), detail = uniform(1), planes = uniformArray(Array.from({ length: 12 }, () => new THREE.Vector4()), 'vec4'), eye = uniform(new THREE.Vector3());
   // Distant sprays are thinned stochastically; survivors grow to keep the cover.
-  const keepFraction = position => clamp(detail.mul(95).div(eye.sub(position).length()), .3, 1);
+  const keepFraction = (position, reach = 95) => clamp(detail.mul(reach).div(eye.sub(position).length()), .3, 1);
   const visibleGroup = packed => { const group = floor(packed).mod(4); return group.equal(1).select(rear.oneMinus(), group.equal(2).select(rear, float(1))); };
+  // One list per pass, so that none pays for leaves only another one can see. The mirror
+  // is rendered at half size or less and needs fewer sprays.
+  const passes = gpu ? [{ layer: LAYER_VIEW, reach: 95 }, { layer: LAYER_MIRROR, reach: 48 }, { layer: LAYER_SHADOW, reach: 95 }] : [{ layer: 0, reach: 95 }];
+  let cull = null, reset = null, drawBuffer = null, read;
   if (gpu) {
     const [sa, sb, sc] = [a, b, c].map(array => storage(new THREE.StorageBufferAttribute(array, 4), 'vec4', count));
-    const listAttribute = new THREE.StorageBufferAttribute(new Uint32Array(count), 1), list = storage(listAttribute, 'uint', count), listRead = storage(listAttribute, 'uint', count).toReadOnly();
-    drawBuffer = new THREE.IndirectStorageBufferAttribute(new Uint32Array([6, 0, 0, 0, 0]), 5);
-    geometry.setIndirect(drawBuffer);
-    const draw = storage(drawBuffer, 'uint', 5).toAtomic();
-    reset = Fn(() => { atomicStore(draw.element(1), 0); })().compute(1);
+    const listAttribute = new THREE.StorageBufferAttribute(new Uint32Array(count * 3), 1), list = storage(listAttribute, 'uint', count * 3), listRead = storage(listAttribute, 'uint', count * 3).toReadOnly();
+    drawBuffer = new THREE.IndirectStorageBufferAttribute(new Uint32Array(passes.flatMap(() => [6, 0, 0, 0, 0])), 5);
+    const draw = storage(drawBuffer, 'uint', 15).toAtomic();
+    reset = Fn(() => { for (let k = 0; k < 3; k++) atomicStore(draw.element(k * 5 + 1), 0); })().compute(1);
     cull = Fn(() => {
       const p = sa.element(instanceIndex), info = sc.element(instanceIndex).w, radius = p.w.mul(1.5).add(.35);
       const inside = start => planes.element(start).dot(vec4(p.xyz, 1)).greaterThan(radius.negate())
         .and(planes.element(start + 1).dot(vec4(p.xyz, 1)).greaterThan(radius.negate()))
         .and(planes.element(start + 2).dot(vec4(p.xyz, 1)).greaterThan(radius.negate()))
         .and(planes.element(start + 3).dot(vec4(p.xyz, 1)).greaterThan(radius.negate()));
-      const casts = p.xz.length().lessThan(24);
+      // Shadows come from what is in view and from the trees around the pavilion.
+      const casts = inside(8).and(inside(0).or(inside(4)).or(p.xz.length().lessThan(24)));
       const random = fract(info.mul(37.7));
-      If(inside(0).or(inside(4)).or(casts).and(random.lessThan(keepFraction(p.xyz))).and(visibleGroup(info).greaterThan(.5)), () => {
-        list.element(atomicAdd(draw.element(1), 1)).assign(instanceIndex);
+      If(visibleGroup(info).greaterThan(.5), () => {
+        [inside(0), inside(4), casts].forEach((seen, k) => If(seen.and(random.lessThan(keepFraction(p.xyz, passes[k].reach))), () => {
+          list.element(atomicAdd(draw.element(k * 5 + 1), 1).add(k * count)).assign(instanceIndex);
+        }));
       });
     })().compute(count);
-    const index = listRead.element(instanceIndex);
-    [A, B, C] = [sa, sb, sc].map(s => storage(s.value, 'vec4', count).toReadOnly().element(index));
+    read = k => { const index = listRead.element(instanceIndex.add(k * count)); return [sa, sb, sc].map(s => storage(s.value, 'vec4', count).toReadOnly().element(index)); };
   } else {
-    [A, B, C] = [a, b, c].map(array => instancedBufferAttribute(new THREE.InstancedBufferAttribute(array, 4), 'vec4'));
+    const attributes = [a, b, c].map(array => instancedBufferAttribute(new THREE.InstancedBufferAttribute(array, 4), 'vec4'));
+    read = () => attributes;
   }
+  const map = leafAtlas();
 
-  const packed = C.w, species = floor(packed.div(4)), random = fract(packed), is = id => species.sub(id).abs().lessThan(.5);
-  const deciduous = is(MAPLE).or(is(SAKURA)), flowering = is(SAKURA).and(U.blossom.greaterThan(random.mul(.8)));
-  const leafing = smoothstep(random.mul(.72), random.mul(.72).add(.28), U.leaf);
-  const amount = flowering.select(smoothstep(random.mul(.6), random.mul(.6).add(.3), U.blossom).mul(.95), deciduous.select(leafing, float(1)));
-  const rotate = (q, v) => v.add(cross(q.xyz, cross(q.xyz, v).add(v.mul(q.w))).mul(2));
-  const q = vec4(B.xyz, sqrt(max(0, B.xyz.dot(B.xyz).oneMinus())));
+  const leafMaterial = ([A, B, C], reach) => {
+    const packed = C.w, species = floor(packed.div(4)), random = fract(packed), is = id => species.sub(id).abs().lessThan(.5);
+    const deciduous = is(MAPLE).or(is(SAKURA)), flowering = is(SAKURA).and(U.blossom.greaterThan(random.mul(.8)));
+    const leafing = smoothstep(random.mul(.72), random.mul(.72).add(.28), U.leaf);
+    const amount = flowering.select(smoothstep(random.mul(.6), random.mul(.6).add(.3), U.blossom).mul(.95), deciduous.select(leafing, float(1)));
+    const rotate = (q, v) => v.add(cross(q.xyz, cross(q.xyz, v).add(v.mul(q.w))).mul(2));
+    const q = vec4(B.xyz, sqrt(max(0, B.xyz.dot(B.xyz).oneMinus())));
 
-  const material = new THREE.MeshSSSNodeMaterial({ side: THREE.DoubleSide, roughness: .72, metalness: 0 });
-  material.name = 'Leaves';
-  material.positionNode = Fn(() => {
-    const keep = keepFraction(A.xyz), survives = gpu ? float(1) : step(fract(packed.mul(37.7)), keep).mul(visibleGroup(packed));
-    const size = A.w.mul(amount).mul(survives).div(sqrt(keep));
-    const corner = positionGeometry.xy.mul(size), local = vec3(corner.x, corner.y, positionGeometry.x.abs().mul(size).mul(-.22));
-    const height = smoothstep(0, 11, A.y), phase = A.x.mul(.21).add(A.z.mul(.17));
-    const gust = noiseLevel(A.xz.mul(.0085).add(vec2(U.time.mul(-.021), U.time.mul(.008)))).r.sub(.25).mul(2);
-    const swing = sin(U.time.mul(1.15).add(phase)).mul(.55).add(sin(U.time.mul(2.7).add(phase.mul(2.3))).mul(.2)).add(.5).mul(gust).mul(height).mul(U.wind).mul(.32);
-    const flutter = sin(U.time.mul(6.1).add(random.mul(60))).mul(positionGeometry.y).mul(size).mul(U.wind).mul(gust).mul(.09);
-    const burden = U.snow.mul(positionGeometry.y).mul(size).mul(-.12);
-    return A.xyz.add(rotate(q, local)).add(vec3(swing, burden.sub(swing.abs().mul(.1)), swing.mul(.45))).add(vec3(flutter, flutter.mul(.6), flutter.negate()));
-  })();
-  const vSpecies = varying(species), vRandom = varying(random), vShade = varying(B.w), vOut = varying(C.xyz), vFace = varying(rotate(q, vec3(0, 0, 1))), vFlower = varying(flowering.select(float(1), float(0)));
-  const vIs = id => vSpecies.sub(id).abs().lessThan(.5);
-  const map = leafAtlas(), needles = vIs(PINE).or(vIs(CEDAR));
-  const tileOf = vFlower.greaterThan(.5).select(vec2(...TILES[3]), needles.select(vec2(...TILES[0]), vIs(EVERGREEN).select(vec2(...TILES[1]), vIs(MAPLE).select(vec2(...TILES[2]), vec2(...TILES[1])))));
-  // Canvas y runs downwards inside a tile; the stem end is its lower edge.
-  const sample = texture(map, vec2(uv().x, uv().y.oneMinus()).mul(.492).add(.004).add(tileOf.mul(.5)));
-  const pair = (low, high) => mix(vec3(...low), vec3(...high), vRandom);
-  const fresh = mix(pair([.15, .27, .035], [.24, .35, .05]), pair([.055, .12, .018], [.12, .20, .03]), U.summer);
-  const turned = clamp(U.autumn.mul(1.6).sub(vRandom.mul(.6)), 0, 1);
-  const seasonal = mix(fresh, vIs(MAPLE).select(pair([.52, .018, .006], [.74, .15, .010]), pair([.48, .13, .022], [.60, .33, .035])), turned);
-  const evergreen = vIs(PINE).select(pair([.034, .058, .014], [.098, .132, .028]), vIs(CEDAR).select(pair([.030, .056, .020], [.066, .098, .030]), pair([.040, .062, .012], [.135, .165, .030])));
-  const pigment = vFlower.greaterThan(.5).select(pair([.80, .56, .60], [.93, .76, .77]), vSpecies.greaterThan(1.5).and(vSpecies.lessThan(3.5)).select(seasonal, evergreen));
-  const base = pigment.mul(sample.r.mul(1.25).add(.12)).mul(vShade.mul(.75).add(.25));
-  const laden = smoothstep(.42, .72, vOut.y.mul(.72).add(uv().y.mul(.30)).add(sample.r.mul(.22)).sub(.28).add(vIs(CEDAR).select(float(.2), float(0)))).mul(smoothstep(.1, .75, U.snow.sub(vRandom.mul(.35)))).mul(smoothstep(.42, .72, vShade));
-  material.colorNode = mix(base, vec3(.88, .86, .84), laden.mul(.92));
-  // Mipmapped alpha is coverage: threshold it near by, dither it far away.
-  const texel = fwidth(uv().x).max(fwidth(uv().y)).mul(512), grainy = hash2(floor(uv().mul(96)).add(floor(vRandom.mul(911))));
-  material.opacityNode = sample.a; material.alphaTestNode = mix(float(.42), grainy.mul(.86).add(.07), smoothstep(1.4, 3.6, texel));
-  material.roughnessNode = mix(needles.select(float(.62), float(.55)), .85, laden);
-  const outward = normalize(vOut), face = vFace.mul(vFace.dot(outward).lessThan(0).select(float(-1), float(1)));
-  material.normalNode = transformNormalToView(normalize(outward.add(face.mul(.45))));
-  material.aoNode = vShade.mul(vShade).mul(.85).add(.15);
-  material.thicknessColorNode = pigment.mul(sample.r.mul(.7).add(.5)).mul(laden.oneMinus()).mul(1.05);
-  material.thicknessDistortionNode = float(.35); material.thicknessAmbientNode = float(.03); material.thicknessAttenuationNode = float(.62).mul(vShade);
-  material.thicknessPowerNode = float(3.2); material.thicknessScaleNode = float(1.3);
+    const material = new THREE.MeshSSSNodeMaterial({ side: THREE.DoubleSide, roughness: .72, metalness: 0 });
+    material.name = 'Leaves';
+    material.positionNode = Fn(() => {
+      const keep = keepFraction(A.xyz, reach), survives = gpu ? float(1) : step(fract(packed.mul(37.7)), keep).mul(visibleGroup(packed));
+      const size = A.w.mul(amount).mul(survives).div(sqrt(keep));
+      const corner = positionGeometry.xy.mul(size), local = vec3(corner.x, corner.y, positionGeometry.x.abs().mul(size).mul(-.22));
+      const height = smoothstep(0, 11, A.y), phase = A.x.mul(.21).add(A.z.mul(.17));
+      const gust = noiseLevel(A.xz.mul(.0085).add(vec2(U.time.mul(-.021), U.time.mul(.008)))).r.sub(.25).mul(2);
+      const swing = sin(U.time.mul(1.15).add(phase)).mul(.55).add(sin(U.time.mul(2.7).add(phase.mul(2.3))).mul(.2)).add(.5).mul(gust).mul(height).mul(U.wind).mul(.32);
+      const flutter = sin(U.time.mul(6.1).add(random.mul(60))).mul(positionGeometry.y).mul(size).mul(U.wind).mul(gust).mul(.09);
+      const burden = U.snow.mul(positionGeometry.y).mul(size).mul(-.12);
+      return A.xyz.add(rotate(q, local)).add(vec3(swing, burden.sub(swing.abs().mul(.1)), swing.mul(.45))).add(vec3(flutter, flutter.mul(.6), flutter.negate()));
+    })();
+    const vSpecies = varying(species), vRandom = varying(random), vShade = varying(B.w), vOut = varying(C.xyz), vFace = varying(rotate(q, vec3(0, 0, 1))), vFlower = varying(flowering.select(float(1), float(0)));
+    const vIs = id => vSpecies.sub(id).abs().lessThan(.5);
+    const needles = vIs(PINE).or(vIs(CEDAR));
+    const tileOf = vFlower.greaterThan(.5).select(vec2(...TILES[3]), needles.select(vec2(...TILES[0]), vIs(EVERGREEN).select(vec2(...TILES[1]), vIs(MAPLE).select(vec2(...TILES[2]), vec2(...TILES[1])))));
+    // Canvas y runs downwards inside a tile; the stem end is its lower edge.
+    const sample = texture(map, vec2(uv().x, uv().y.oneMinus()).mul(.492).add(.004).add(tileOf.mul(.5)));
+    const pair = (low, high) => mix(vec3(...low), vec3(...high), vRandom);
+    const fresh = mix(pair([.15, .27, .035], [.24, .35, .05]), pair([.055, .12, .018], [.12, .20, .03]), U.summer);
+    const turned = clamp(U.autumn.mul(1.6).sub(vRandom.mul(.6)), 0, 1);
+    const seasonal = mix(fresh, vIs(MAPLE).select(pair([.52, .018, .006], [.74, .15, .010]), pair([.48, .13, .022], [.60, .33, .035])), turned);
+    const evergreen = vIs(PINE).select(pair([.034, .058, .014], [.098, .132, .028]), vIs(CEDAR).select(pair([.030, .056, .020], [.066, .098, .030]), pair([.040, .062, .012], [.135, .165, .030])));
+    const pigment = vFlower.greaterThan(.5).select(pair([.80, .56, .60], [.93, .76, .77]), vSpecies.greaterThan(1.5).and(vSpecies.lessThan(3.5)).select(seasonal, evergreen));
+    const base = pigment.mul(sample.r.mul(1.25).add(.12)).mul(vShade.mul(.75).add(.25));
+    const laden = smoothstep(.42, .72, vOut.y.mul(.72).add(uv().y.mul(.30)).add(sample.r.mul(.22)).sub(.28).add(vIs(CEDAR).select(float(.2), float(0)))).mul(smoothstep(.1, .75, U.snow.sub(vRandom.mul(.35)))).mul(smoothstep(.42, .72, vShade));
+    material.colorNode = mix(base, vec3(.88, .86, .84), laden.mul(.92));
+    // Mipmapped alpha is coverage: threshold it near by, dither it far away.
+    const texel = fwidth(uv().x).max(fwidth(uv().y)).mul(512), grainy = hash2(floor(uv().mul(96)).add(floor(vRandom.mul(911))));
+    material.opacityNode = sample.a; material.alphaTestNode = mix(float(.42), grainy.mul(.86).add(.07), smoothstep(1.4, 3.6, texel));
+    material.roughnessNode = mix(needles.select(float(.62), float(.55)), .85, laden);
+    const outward = normalize(vOut), face = vFace.mul(vFace.dot(outward).lessThan(0).select(float(-1), float(1)));
+    material.normalNode = transformNormalToView(normalize(outward.add(face.mul(.45))));
+    material.aoNode = vShade.mul(vShade).mul(.85).add(.15);
+    material.thicknessColorNode = pigment.mul(sample.r.mul(.7).add(.5)).mul(laden.oneMinus()).mul(1.05);
+    material.thicknessDistortionNode = float(.35); material.thicknessAmbientNode = float(.03); material.thicknessAttenuationNode = float(.62).mul(vShade);
+    material.thicknessPowerNode = float(3.2); material.thicknessScaleNode = float(1.3);
+    return material;
+  };
 
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = 'Leaves'; mesh.count = count; mesh.frustumCulled = false; mesh.castShadow = shadows; mesh.receiveShadow = true;
+  const group = new THREE.Group(); group.name = 'Leaves';
+  passes.forEach(({ layer, reach }, k) => {
+    const shape = geometry.clone(); if (gpu) shape.setIndirect(drawBuffer, k * 20);
+    const mesh = new THREE.Mesh(shape, leafMaterial(read(k), reach));
+    mesh.name = `Leaves ${k}`; mesh.count = count; mesh.frustumCulled = false; mesh.castShadow = shadows && (!gpu || layer === LAYER_SHADOW); mesh.receiveShadow = true; mesh.renderOrder = 1;
+    mesh.layers.set(layer); group.add(mesh);
+  });
 
+  let culled = '';
   const matrix = new THREE.Matrix4(), frustum = new THREE.Frustum(), mirrored = new THREE.PerspectiveCamera(), flip = new THREE.Matrix4().makeScale(1, -1, 1).setPosition(0, 2 * POND, 0);
   return {
-    mesh, count, rear, detail,
-    update(camera) {
+    mesh: group, count, rear, detail,
+    update(camera, sun) {
       eye.value.setFromMatrixPosition(camera.matrixWorld);
       if (!gpu) return;
       camera.updateMatrixWorld();
-      for (let pass = 0; pass < 2; pass++) {
-        matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-        if (pass) matrix.multiply(flip);
-        frustum.setFromProjectionMatrix(matrix, camera.coordinateSystem);
+      // The lists only depend on the view; wind moves the leaves in the vertex shader.
+      sun.updateMatrixWorld(); sun.target.updateMatrixWorld(); sun.shadow.updateMatrices(sun);
+      const light = sun.shadow.camera, state = [...light.matrixWorld.elements, light.right, ...camera.matrixWorld.elements, ...camera.projectionMatrix.elements, rear.value, detail.value].join();
+      if (state === culled) return; culled = state;
+      for (let pass = 0; pass < 3; pass++) {
+        const source = pass === 2 ? light : camera;
+        matrix.multiplyMatrices(source.projectionMatrix, source.matrixWorldInverse);
+        if (pass === 1) matrix.multiply(flip);
+        frustum.setFromProjectionMatrix(matrix, source.coordinateSystem);
         for (let k = 0; k < 4; k++) { const { normal, constant } = frustum.planes[k]; planes.array[pass * 4 + k].set(normal.x, normal.y, normal.z, constant); }
       }
       renderer.compute(reset); renderer.compute(cull);
     },
-    async visible() { return gpu ? new Uint32Array(await renderer.getArrayBufferAsync(drawBuffer))[1] : count; },
+    // Instances drawn into the view, the pond's mirror and the shadow map.
+    async visible() { if (!gpu) return [count]; const draws = new Uint32Array(await renderer.getArrayBufferAsync(drawBuffer)); return [draws[1], draws[6], draws[11]]; },
   };
 }

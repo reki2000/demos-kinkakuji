@@ -5,6 +5,8 @@ import { uniform } from 'three/tsl';
 
 export const POND = -0.115;
 export const LAYER_FULL = 1, LAYER_LOD = 2, LAYER_FX = 3;
+// Leaves are culled separately for each of the passes that draw them.
+export const LAYER_VIEW = 4, LAYER_MIRROR = 5, LAYER_SHADOW = 6;
 const LATITUDE = THREE.MathUtils.degToRad(35.04);
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
 

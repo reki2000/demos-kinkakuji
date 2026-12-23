@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import {
-  Fn, abs, attribute, clamp, color, cos, cross, dot, exp, float, floor, fract, fwidth, instanceIndex, max, min, mix, normalize,
+  Fn, abs, attribute, clamp, color, cos, cross, dot, exp, float, floor, fract, fwidth, max, min, mix, normalize,
   normalGeometry, normalWorldGeometry, normalWorld, positionGeometry, positionWorld, positionViewDirection, pow, select, sin, smoothstep, step, transformNormalToView, varying, vec2, vec3, vec4, cameraPosition,
 } from 'three/tsl';
 import { POND, U } from './state.js';
@@ -178,7 +178,7 @@ export function groundMaterial() {
 // `each` colours whole crowns instead of patches of ground.
 export function hillMaterial(each = false) {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 1 });
-  const p = positionWorld, crown = noise(p.xz.mul(.014)), own = varying(hash3(vec2(float(instanceIndex), 7))), clump = each ? own : noise(p.xz.mul(.052).add(p.y.mul(.02)));
+  const p = positionWorld, crown = noise(p.xz.mul(.014)), own = each ? varying(hash3(vec2(attribute('tree', 'float'), 7))) : null, clump = each ? own : noise(p.xz.mul(.052).add(p.y.mul(.02)));
   const texture = noise(p.xz.mul(.33).add(p.y.mul(.21)));
   const evergreen = mix(vec3(.018, .034, .012), vec3(.055, .082, .024), crown.g);
   const broadleaf = mix(mix(vec3(.10, .075, .058), vec3(.080, .15, .026), U.leaf), mix(vec3(.105, .026, .009), vec3(.15, .078, .016), clump.r), U.autumn.mul(U.leaf));
