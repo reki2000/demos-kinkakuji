@@ -242,7 +242,7 @@ function animate(now) {
   // Displays above 100 Hz gain little from every refresh, so draw every other one.
   if (now - last < 9.5) return;
   // Camera input cancels tracing from the controls' change event.
-  sound.update(); if (tracing) controls.update();
+  sound.update({ view: preset.id, film: film.playing ? film.shot : null }); if (tracing) controls.update();
   if (tracing) { last = now; try { traceFrame(); } catch (error) { failTrace(error); } report(); return; }
   const delta = Math.min(.1, (now - last) / 1000 || .016); last = now; fps += (1 / Math.max(delta, .001) - fps) * .05; adapt(delta);
   draw(now, delta);
@@ -250,7 +250,7 @@ function animate(now) {
   report();
 }
 function report() {
-  window.__kinkakuji = { ready, frame, preset: preset.id, mode, backend: gpu() ? 'webgpu' : 'webgl', trace: tracing && { phase: tracing.phase, progress: tracing.progress, shown: tracing.shown }, samples: stills?.samples ?? 0, denoised: !!stills?.denoiser.complete, traceBuilding: !!stills?.building, hybrid: reflections?.enabled.value ?? 0, leaves: leaves.count, drawCalls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles, fps, scale, world: { ...world }, film: film.playing ? film.time : null, position: camera.position.toArray(), full: !!pavilion };
+  window.__kinkakuji = { ready, frame, preset: preset.id, mode, backend: gpu() ? 'webgpu' : 'webgl', trace: tracing && { phase: tracing.phase, progress: tracing.progress, shown: tracing.shown }, samples: stills?.samples ?? 0, denoised: !!stills?.denoiser.complete, traceBuilding: !!stills?.building, hybrid: reflections?.enabled.value ?? 0, leaves: leaves.count, drawCalls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles, fps, scale, world: { ...world }, film: film.playing ? film.time : null, music: sound.enabled ? sound.music.key : null, position: camera.position.toArray(), full: !!pavilion };
 }
 
 function wire() {

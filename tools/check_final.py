@@ -34,7 +34,10 @@ async def main():
             await page.evaluate('for (const [id, v] of [["season", 2.4], ["hour", 16]]) { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event("input")); }')
             await page.wait_for_function('Math.abs(window.__kinkakuji.world.season - 2.4) < .02 && Math.abs(window.__kinkakuji.world.hour - 16) < .1'); passed('season_and_hour')
             await page.click('[data-weather=rain]'); await page.wait_for_function('window.__kinkakuji.world.rainfall > .2 && window.__kinkakuji.world.wetness > 0'); passed('weather')
-            await page.click('#sound'); await page.wait_for_timeout(1500); passed('sound', await page.get_attribute('#sound', 'aria-pressed') == 'true'); await page.click('#sound')
+            await page.click('#sound'); await page.wait_for_timeout(1500); passed('sound', await page.get_attribute('#sound', 'aria-pressed') == 'true')
+            # Rain is still falling here; the viewpoint picks the players.
+            await page.wait_for_function('window.__kinkakuji.music === "rain/01"'); await page.keyboard.press('3'); await page.wait_for_function('window.__kinkakuji.music === "rain/12"'); passed('music_follows_scene')
+            await page.keyboard.press('1'); await page.click('#sound')
             await page.click('#explode'); await page.wait_for_function('window.__kinkakuji.world.explode > .4'); passed('explode'); await page.click('#explode')
             await page.click('#build'); await page.wait_for_function('window.__kinkakuji.world.build < .5'); passed('assembly')
             await page.click('#film'); await page.wait_for_function('window.__kinkakuji.film > .5'); await page.mouse.click(400, 50)
