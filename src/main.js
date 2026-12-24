@@ -13,7 +13,8 @@ import { Pipeline, grade } from './pipeline.js';
 import { ReflectionTracer, StillTracer } from './trace.js';
 import { Film } from './film.js';
 import { Sound } from './audio.js';
-import { bi, gpuName } from './labels.js';
+import { bi } from './labels.js';
+import { REQUESTS, currentGPU, findGPUs } from './gpus.js';
 
 const $ = id => document.getElementById(id), params = new URLSearchParams(location.search);
 if (params.has('clean')) document.documentElement.classList.add('clean');
@@ -22,6 +23,7 @@ const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, innerW
 let renderer, controls, pipeline, sun, probe, leaves, particles, lightParticles, water, garden, pavilion, lod, interior, reflections, stills, film, presets, weights;
 let mode = 'realtime', preset, ready = false, frame = 0, last = 0, probeKey = '', probeAt = 0, shadowKey = '', building = null, explodeTo = 0, lightTo = 0;
 let framing = 24, poseKey = '', tracing = null, traceTimer = 0, updateLamp = () => {};
+let graphics = null;
 let scale = 1, slow = 0, fps = 0, traceError = null, capture = false, saveURL = null;
 
 function fail(error) {
@@ -50,12 +52,18 @@ async function asset(name, embeddedId) {
 
 async function createRenderer() {
   const forceWebGL = params.get('backend') === 'webgl', requiredLimits = {};
+  let device, { powerPreference = 'high-performance' } = REQUESTS[params.get('gpu')] ?? {};
   if (!forceWebGL && navigator.gpu) {
     // Path tracing binds the whole scene, so ask for whatever the adapter offers.
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null);
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference }).catch(() => null);
     if (adapter) for (const key of ['maxStorageBufferBindingSize', 'maxBufferSize', 'maxStorageBuffersPerShaderStage']) requiredLimits[key] = adapter.limits[key];
+    // The renderer cannot ask for a software adapter itself.
+    if (params.get('gpu') === 'software') {
+      const software = await navigator.gpu.requestAdapter(REQUESTS.software).catch(() => null);
+      if (software) device = await software.requestDevice({ requiredFeatures: [...software.features], requiredLimits: Object.fromEntries(Object.keys(requiredLimits).map(key => [key, software.limits[key]])) }).catch(() => undefined);
+    }
   }
-  const result = new THREE.WebGPURenderer({ antialias: false, forceWebGL, powerPreference: 'high-performance', requiredLimits });
+  const result = new THREE.WebGPURenderer({ antialias: false, forceWebGL, powerPreference, requiredLimits, ...device && { device } });
   await result.init(); return result;
 }
 
@@ -255,7 +263,40 @@ function report() {
   window.__kinkakuji = { ready, frame, preset: preset.id, mode, backend: gpu() ? 'webgpu' : 'webgl', trace: tracing && { phase: tracing.phase, progress: tracing.progress, shown: tracing.shown }, samples: stills?.samples ?? 0, denoised: !!stills?.denoiser.complete, traceBuilding: !!stills?.building, hybrid: reflections?.enabled.value ?? 0, leaves: leaves.count, drawCalls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles, fps, scale, world: { ...world }, film: film.playing ? film.time : null, music: sound.enabled ? sound.music.key : null, position: camera.position.toArray(), full: !!pavilion };
 }
 
+// Another GPU needs a new renderer, so reload with the scene as it stands.
+function switchGPU({ choice, software }) {
+  const next = new URLSearchParams(params), number = v => String(+v.toFixed(4));
+  for (const key of ['backend', 'gpu', 'film', 'quality', 'build', 't']) next.delete(key);
+  if (choice === 'webgl') next.set('backend', 'webgl'); else next.set('gpu', choice);
+  next.set('view', preset.id); next.set('cam', [...camera.position, ...controls.target, framing].map(number).join());
+  for (const key of ['season', 'hour', 'snow']) next.set(key, number(world[key]));
+  next.set('weather', world.weather); next.set('explode', explodeTo); next.set('light', lightTo);
+  // Software rendering would all but freeze the page in the full mode.
+  next.set('render', software ? 'light' : mode);
+  location.search = next;
+}
+
+const closeGPUs = () => { $('gpu-menu').hidden = true; $('gpu').setAttribute('aria-expanded', 'false'); };
+async function openGPUs() {
+  const menu = $('gpu-menu'); if (!menu.hidden) return closeGPUs();
+  const note = document.createElement('p'); note.textContent = '検出中 / Detecting…'; menu.replaceChildren(note); menu.hidden = false; $('gpu').setAttribute('aria-expanded', 'true');
+  const found = await findGPUs(graphics); if (menu.hidden || !note.isConnected) return;
+  menu.replaceChildren(...found.map(g => {
+    const b = document.createElement('button'), name = document.createElement('strong'), note = document.createElement('small'); b.type = 'button';
+    b.setAttribute('aria-pressed', String(g === graphics)); b.dataset.gpu = g.choice; name.textContent = [g.api, g.name].filter(Boolean).join(' · ');
+    note.textContent = [g === graphics && '使用中 / In use', g.software && 'ソフトウェア描画・低速 / Software, slow', g.choice === 'webgl' && 'レイトレ不可 / No ray tracing'].filter(Boolean).join(' · ');
+    b.append(name, note); b.addEventListener('click', () => { if (g === graphics) closeGPUs(); else switchGPU(g); }); return b;
+  }));
+  if (found.filter(g => g.api === 'WEBGPU' && !g.software).length < 2) {
+    const hint = document.createElement('p'); hint.innerHTML = bi('ほかのGPUがあるのに出ない場合は、OSのグラフィックス設定でこのブラウザーに割り当ててください。', 'If another GPU is missing, assign it to this browser in the OS graphics settings.'); menu.append(hint);
+  }
+  menu.querySelector('[aria-pressed=true]')?.focus();
+}
+
 function wire() {
+  $('gpu').addEventListener('click', openGPUs);
+  addEventListener('pointerdown', e => { if (!e.target.closest('#gpu-menu, #gpu')) closeGPUs(); });
+  addEventListener('keydown', e => { if (e.key === 'Escape' && !$('gpu-menu').hidden) { closeGPUs(); $('gpu').focus(); } });
   for (const p of presets) { const b = document.createElement('button'); b.type = 'button'; b.innerHTML = bi(p.label, p.en ?? VIEWS[p.id]); b.dataset.camera = p.id; b.setAttribute('aria-pressed', 'false'); b.addEventListener('click', () => setPreset(p.id)); $('camera-presets').appendChild(b); }
   for (const [key, { label, en }] of Object.entries(WEATHER)) { const b = document.createElement('button'); b.type = 'button'; b.innerHTML = bi(label, en); b.dataset.weather = key; b.addEventListener('click', () => { setWeather(key); showWorld(); cancelTrace(); }); $('weather').appendChild(b); }
   $('season').addEventListener('input', e => { world.season = +e.target.value; showWorld(); cancelTrace(); }); $('hour').addEventListener('input', e => { world.hour = +e.target.value; showWorld(); cancelTrace(); });
@@ -283,6 +324,7 @@ function wire() {
 // High enough to look down onto each floor.
 function frameExploded() { controls.target.set(0, 10.6, 0); camera.position.set(17, 17, 43); fit(33); controls.update(); }
 function play(time = 0) {
+  closeGPUs();
   if (film.playing) { film.stop(); setWeather('clear', true); showFilm(false); setPreset('01'); showWorld(); return; }
   cancelTrace();
   building = null; explodeTo = lightTo = 0; for (const id of ['explode', 'illumination']) $(id).setAttribute('aria-pressed', 'false');
@@ -300,7 +342,7 @@ async function loadFull() {
 async function init() {
   await progress('描画を準備しています', 'Preparing the renderer', 8); renderer = await createRenderer();
   renderer.setPixelRatio(baseRatio()); renderer.setSize(innerWidth, innerHeight); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.toneMapping = THREE.NoToneMapping;
-  $('gpu').textContent = [gpu() ? 'WEBGPU' : 'WEBGL 2', gpuName(gpu() ? renderer.backend.device.adapterInfo : null)].filter(Boolean).join(' · ');
+  graphics = currentGPU(renderer, params.get('gpu')); $('gpu').textContent = [graphics.api, graphics.name].filter(Boolean).join(' · ');
   $('viewer').appendChild(renderer.domElement); renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
   if (!gpu()) { $('quality').querySelector('[value=hybrid]').disabled = true; $('raytrace').title = 'WebGPU対応のブラウザーで使えます / Requires a WebGPU browser'; }
   world.season = +(params.get('season') ?? 0); world.hour = +(params.get('hour') ?? 8.3); setWeather(params.get('weather') ?? 'clear', true); world.snow = params.has('snow') ? +params.get('snow') : world.season < .5 && !params.has('weather') ? 1 : world.snow;
@@ -321,7 +363,8 @@ async function init() {
   particles = createParticles({ anchor: pipeline }); addGoldLeaf(particles, lod.group, pipeline); pipeline.build(particles);
   wire(); setMode('realtime'); setPreset(params.get('view') ?? '01');
   if (params.has('cam')) { const v = params.get('cam').split(',').map(Number); camera.position.fromArray(v); controls.target.fromArray(v, 3); fit(v[6] ?? 40); controls.update(); }
-  else if (world.explode) { frameExploded(); $('explode').setAttribute('aria-pressed', 'true'); }
+  else if (world.explode) frameExploded();
+  $('explode').setAttribute('aria-pressed', String(explodeTo > 0)); $('illumination').setAttribute('aria-pressed', String(lightTo > 0));
   const traceFirst = params.get('quality') === 'high' || params.get('render') === 'pathtrace', requested = !traceFirst && params.get('render') || (mobile ? 'light' : 'realtime');
   if (frozen) await loadFull();
   if (requested !== 'realtime') setMode(requested);
@@ -348,7 +391,7 @@ async function init() {
     return;
   }
   draw(performance.now(), .016); await progress('準備ができました', 'Ready', 100); $('loading').classList.add('done'); ready = true;
-  for (const id of ['quality', 'reset-view', 'save-image', 'film', 'build', 'explode', 'illumination', 'sound']) $(id).disabled = false;
+  for (const id of ['quality', 'reset-view', 'save-image', 'film', 'build', 'explode', 'illumination', 'sound', 'gpu']) $(id).disabled = false;
   requestAnimationFrame(animate); await loadFull();
   $('raytrace').disabled = !gpu(); if (traceFirst) startTrace();
 }
