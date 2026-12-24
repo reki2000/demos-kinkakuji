@@ -30,7 +30,8 @@
       <span id="render-status" role="status">読み込み中 / Loading</span><button id="reset-view" class="text-button" disabled><span lang="ja">視点を戻す</span><small lang="en">Reset view</small></button>
     </div>
   </div>
-  <footer><span class="bi"><span lang="ja">ドラッグで回転 · ホイールで拡大 · 2本指で移動</span><small lang="en">Drag to orbit · Scroll to zoom · Two fingers to pan</small></span><span class="footer-note">KINKAKU-JI / <span id="gpu">WEBGPU</span></span></footer>
+  <footer><span class="bi"><span lang="ja">ドラッグで回転 · ホイールで拡大 · 2本指で移動</span><small lang="en">Drag to orbit · Scroll to zoom · Two fingers to pan</small></span><span class="footer-note">KINKAKU-JI / <button id="gpu" type="button" title="GPUの切り替え / Switch GPU" aria-controls="gpu-menu" aria-expanded="false" disabled>WEBGPU</button></span></footer>
+  <div id="gpu-menu" role="group" aria-label="GPUの切り替え / Switch GPU" hidden></div>
   <div id="error" role="alert" hidden></div>
   <script src="app.js" defer></script>
 </body>

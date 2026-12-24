@@ -1,5 +1,11 @@
 {
   "checks": {
+    "gpu_list": true,
+    "gpu_menu_closes": true,
+    "gpu_switch_keeps_scene": true,
+    "gpu_switch_software": true,
+    "gpu_switch_webgl": true,
+    "gpu_switch_back": true,
     "bilingual_labels_and_gpu": true,
     "offline_start": true,
     "orbit": true,

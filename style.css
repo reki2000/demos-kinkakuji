@@ -38,3 +38,12 @@ button>small,.bi>small,output>small{display:block;margin-top:2px;font-size:9px;l
 footer{align-items:flex-end;gap:16px}footer .bi>small{font-size:inherit}
 .footer-note{text-align:right;opacity:1;font-size:10px;letter-spacing:.1em}
 @media(max-width:640px){button>small,.bi>small,output>small{font-size:8px}nav button{letter-spacing:.02em}.actions button{padding:7px 5px}.controls-panel{bottom:56px}footer{flex-direction:column;align-items:center;gap:3px;bottom:8px}.footer-note{letter-spacing:.08em;text-align:center}.trace-line{flex-direction:column;gap:3px}}
+#gpu{border:0;padding:6px 0;margin:-6px 0;background:none;color:inherit;font:inherit;letter-spacing:inherit;text-shadow:inherit;text-decoration:underline dotted;text-underline-offset:3px}
+#gpu:hover:enabled{color:var(--gold)}#gpu:disabled{opacity:1;text-decoration:none}
+#gpu-menu{position:fixed;right:40px;bottom:48px;z-index:10;width:max-content;max-width:min(380px,calc(100% - 32px));padding:6px;background:#111e1c;border:1px solid #d5b36b55;border-radius:10px;box-shadow:0 12px 35px #00120966}
+#gpu-menu[hidden]{display:none}
+#gpu-menu button{display:block;width:100%;padding:9px 12px;border:0;border-radius:6px;background:none;color:#f1efe5;text-align:left;font-size:12px}
+#gpu-menu button:hover{background:#ffffff0f}#gpu-menu button[aria-pressed=true]{color:var(--gold);background:#d5b36b1f}
+#gpu-menu strong{font-weight:500}#gpu-menu button>small{white-space:normal;font-size:10px;margin-top:3px}#gpu-menu button>small:empty{display:none}
+#gpu-menu p{margin:6px 12px 7px;font-size:10px;line-height:1.5;color:#adb9ad;}#gpu-menu button+p{border-top:1px solid #ffffff12;padding-top:8px}#gpu-menu p>*{display:block;font-size:10px}
+@media(max-width:640px){#gpu-menu{right:16px;left:16px;width:auto;max-width:none;bottom:34px}}

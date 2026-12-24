@@ -7,10 +7,50 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 from check_browser import WEBGPU, OUT
 
+# Pretends to be a laptop with two GPUs besides the software adapter.
+TWO_GPUS = '''(() => {
+  const request = navigator.gpu.requestAdapter.bind(navigator.gpu);
+  navigator.gpu.requestAdapter = async (options = {}) => {
+    const adapter = await request(); if (options.forceFallbackAdapter) return adapter;
+    const [vendor, architecture] = options.powerPreference === 'low-power' ? ['intel', 'xe'] : ['nvidia', 'lovelace'], info = { vendor, architecture, device: '', description: '', isFallbackAdapter: false };
+    Object.defineProperty(adapter, 'info', { value: info }); const open = adapter.requestDevice.bind(adapter);
+    adapter.requestDevice = async descriptor => { const device = await open(descriptor); Object.defineProperty(device, 'adapterInfo', { value: info }); return device; };
+    return adapter;
+  };
+})()'''
+
+
+async def check_gpus(browser, passed, errors):
+    context = await browser.new_context(viewport={'width': 480, 'height': 300}, device_scale_factor=1)
+    await context.add_init_script(TWO_GPUS); page = await context.new_page(); page.set_default_timeout(280000)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    loaded = lambda: page.wait_for_function('window.__kinkakuji?.ready && !document.getElementById("gpu").disabled')
+    name = lambda: page.evaluate('document.getElementById("gpu").textContent')
+    async def switch(choice):
+        await page.evaluate('document.getElementById("gpu").click()'); await page.wait_for_selector('#gpu-menu button')
+        async with page.expect_navigation(wait_until='domcontentloaded'): await page.evaluate(f'document.querySelector("[data-gpu={choice}]").click()')
+        await loaded(); return await name()
+    await page.goto('http://127.0.0.1:8765/index.html?render=light&lodonly&density=.02&season=2&hour=15&weather=rain&view=16', wait_until='domcontentloaded'); await loaded()
+    first, before = await name(), await page.evaluate('window.__kinkakuji.position')
+    await page.evaluate('document.getElementById("gpu").click()'); await page.wait_for_selector('#gpu-menu button')
+    choices = await page.evaluate('[...document.querySelectorAll("#gpu-menu button")].map(b => b.dataset.gpu)')
+    passed('gpu_list', choices == ['high', 'low', 'software', 'webgl'] and 'NVIDIA' in first)
+    await page.keyboard.press('Escape'); passed('gpu_menu_closes', await page.evaluate('document.getElementById("gpu-menu").hidden'))
+    low = await switch('low'); after = await page.evaluate('window.__kinkakuji.position')
+    kept = await page.evaluate('[document.getElementById("season").value, document.getElementById("hour").value, document.querySelector("[data-weather=rain]").getAttribute("aria-pressed")]')
+    passed('gpu_switch_keeps_scene', 'INTEL XE' in low and max(abs(a - b) for a, b in zip(before, after)) < .01 and [float(kept[0]), float(kept[1]), kept[2]] == [2, 15, 'true'])
+    software = await switch('software'); passed('gpu_switch_software', 'SWIFTSHADER' in software.upper())
+    webgl = await switch('webgl'); passed('gpu_switch_webgl', 'WEBGL 2' in webgl and await page.evaluate('window.__kinkakuji.backend') == 'webgl')
+    passed('gpu_switch_back', await switch('high') == first)
+    print('GPUs', [first, low, software, webgl], flush=True); await context.close()
+
+
 async def main():
     checks, errors, requests = {}, [], []
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, executable_path=os.environ.get('CHROMIUM'), args=[*WEBGPU, '--autoplay-policy=no-user-gesture-required'])
+        if 'trace' not in sys.argv[1:]: await check_gpus(browser, lambda name, value: (checks.__setitem__(name, bool(value)), print(name, bool(value), flush=True)), errors)
+        if 'gpu' in sys.argv[1:]: print(errors); await browser.close(); return
         # Software rendering is slow, so keep the frame small.
         context = await browser.new_context(viewport={'width': 1100, 'height': 680}, device_scale_factor=1)
         page = await context.new_page(); page.set_default_timeout(280000)
